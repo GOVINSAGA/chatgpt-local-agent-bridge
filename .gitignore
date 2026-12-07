@@ -6,3 +6,4 @@ CREDENTIALS/
 credentials/
 *.token
 .env
+.bridge/

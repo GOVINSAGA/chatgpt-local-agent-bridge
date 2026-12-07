@@ -40,7 +40,12 @@ BACKUP_DIRNAME = "claude-llm-bridge"    # read-only mirror of PROJECT_DIR inside
 LLM_DIRNAME = "llm-versions"            # where the LLM builds its own versions
 GUIDE_NAME = "WORKSPACE_GUIDE.txt"
 # never copied into the backup
-SYNC_SKIP_DIRS = {"workspace", "CREDENTIALS", "credentials", ".git", "__pycache__", ".ruff_cache",
+# "push mailbox": a request file dropped here makes the server commit + push the project
+PUSH_DIR = PROJECT_DIR / ".bridge"
+PUSH_REQUEST = PUSH_DIR / "push_request.json"
+PUSH_RESULT = PUSH_DIR / "push_result.json"
+SENSITIVE_RE = re.compile(r"(^|/)credentials/|(^|/)config\.json$|(^|/)\.env$|\.token$|^workspace/|^\.bridge/", re.I)
+SYNC_SKIP_DIRS = {"workspace", "CREDENTIALS", "credentials", ".git", ".bridge", "__pycache__", ".ruff_cache",
                   "node_modules", ".venv", "venv", ".idea", ".vscode"}
 SYNC_SKIP_FILES = {"config.json", ".env"}
 SYNC_SKIP_SUFFIXES = (".token", ".pyc", ".log")
@@ -67,6 +72,8 @@ DEFAULT_CONFIG = {
     "backup_sync": True,
     # the LLM may read the backup (and the guide) but never change it
     "backup_readonly": True,
+    # commit + push the project when .bridge/push_request.json appears (uses your own git login)
+    "push_requests": True,
     # commands matching any of these regexes are always refused, in every mode
     "blocked_patterns": [
         r"\bformat(\.com)?\s+[a-z]:",
@@ -749,6 +756,78 @@ def watch_project() -> None:
             print(f"[bridge] backup watcher error: {e}")
 
 
+def _git(*args: str, timeout: int = 120) -> tuple[int, str]:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")  # never hang waiting for a password
+    try:
+        p = subprocess.run(["git", *args], cwd=str(PROJECT_DIR), stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=timeout, env=env)
+    except FileNotFoundError:
+        return 127, "git is not installed or not on PATH"
+    except subprocess.TimeoutExpired:
+        return 124, f"git {' '.join(args)} timed out after {timeout}s"
+    return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").strip()
+
+
+def handle_push_request() -> None:
+    """Commit everything in the project and push, using the PC's own git/GitHub login.
+
+    Refuses (and unstages) if any sensitive file would be committed.
+    """
+    try:
+        req = json.loads(PUSH_REQUEST.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        req = {"_error": f"unreadable request: {e}"}
+    try:
+        PUSH_REQUEST.unlink()
+    except OSError:
+        pass
+    res = {"id": req.get("id", ""), "ok": False, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    try:
+        if "_error" in req:
+            raise ToolError(req["_error"])
+        msg = str(req.get("message", "")).strip()
+        if not msg:
+            raise ToolError("empty commit message")
+        rc, out = _git("rev-parse", "--is-inside-work-tree")
+        if rc:
+            raise ToolError(f"not a git repository: {out}")
+        rc, out = _git("add", "-A")
+        if rc:
+            raise ToolError(f"git add failed: {out}")
+        _, names = _git("diff", "--cached", "--name-only")
+        files = [n.strip() for n in names.splitlines() if n.strip()]
+        bad = [n for n in files if SENSITIVE_RE.search(n.replace("\\", "/"))]
+        if bad:
+            _git("reset", "-q")
+            raise ToolError("REFUSED - sensitive files would be committed: " + ", ".join(bad))
+        if files:
+            msg_file = PUSH_DIR / "commit_message.txt"
+            msg_file.write_text(msg + "\n", encoding="utf-8")
+            rc, out = _git("commit", "-q", "-F", str(msg_file))
+            msg_file.unlink(missing_ok=True)
+            if rc:
+                raise ToolError(f"commit failed: {out}")
+        rc, out = _git("push", timeout=180)
+        if rc:
+            raise ToolError(f"push failed: {out}")
+        _, head = _git("log", "-1", "--format=%h %s")
+        res.update(ok=True, committed_files=files, commit=head, push_output=out[-1500:])
+    except ToolError as e:
+        res["error"] = str(e)
+    except Exception as e:  # noqa: BLE001
+        res["error"] = f"{type(e).__name__}: {e}"
+    PUSH_RESULT.write_text(json.dumps(res, indent=2), encoding="utf-8")
+    print(f"[bridge] push request: {'OK ' + res.get('commit', '') if res['ok'] else 'FAILED - ' + res['error'][:200]}")
+
+
+def watch_push_requests() -> None:
+    while True:
+        time.sleep(2)
+        if PUSH_REQUEST.exists():
+            time.sleep(0.5)  # let the writer finish
+            handle_push_request()
+
+
 RESTART_REQUESTED = threading.Event()
 
 
@@ -964,6 +1043,9 @@ def main():
     if CFG.get("backup_sync", True):
         sync_backup(verbose=True)
         threading.Thread(target=watch_project, daemon=True).start()
+    if CFG.get("push_requests", True):
+        PUSH_DIR.mkdir(exist_ok=True)
+        threading.Thread(target=watch_push_requests, daemon=True).start()
     srv = ThreadingHTTPServer((CFG["host"], int(CFG["port"])), Handler)
     print("=" * 64)
     print(f" LLM Web Bridge v{VERSION}  ->  http://{CFG['host']}:{CFG['port']}")

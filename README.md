@@ -58,6 +58,21 @@ Panel switches: **Watch** = detect and run new replies automatically (off = use 
 | `extension/popup.html` / `popup.js` | Nothing needed - the popup is loaded fresh each time. |
 | `extension/background.js` / `manifest.json` | The panel says so. Click the reload icon of LLM Web Bridge on `chrome://extensions` once; open chat tabs re-attach (or refresh themselves when the chat box is empty). |
 
+## Pushing to GitHub automatically ("push mailbox")
+
+The running server watches `.bridge/push_request.json` (folder is git-ignored and outside the LLM's
+workspace). When a request appears - e.g. written by Claude after a feature or fix - the server:
+`git add -A` -> **refuses and unstages** if anything sensitive is staged (`CREDENTIALS/`, `config.json`,
+`.env`, `*.token`, `workspace/`) -> `git commit` with the requested message -> `git push`, using this
+PC's own git/GitHub login. The outcome (commit hash or error) is written to `.bridge/push_result.json`.
+
+```json
+{"id": "any-id", "message": "feat: short summary\n\nlonger description"}
+```
+
+Needs the project to be a git repo with a remote and a working login (e.g. `gh auth login` + `gh auth setup-git`).
+Turn off with `"push_requests": false` in `config.json`.
+
 ## Letting the LLM see this project's own code (read-only backup)
 
 With the sandbox on, the LLM only sees `workspace/`:
