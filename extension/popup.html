@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px system-ui, sans-serif; width: 300px; margin: 12px; color: #222; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  label { display: block; margin: 8px 0 3px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #bbb; border-radius: 6px; }
+  button { margin-top: 12px; padding: 7px 12px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+  #status { margin-top: 10px; font-size: 12px; white-space: pre-wrap; }
+  .ok { color: #15803d; } .bad { color: #b91c1c; }
+  small { color: #666; }
+</style>
+</head>
+<body>
+  <h1>LLM Web Bridge</h1>
+  <label for="url">Server URL</label>
+  <input id="url" placeholder="http://127.0.0.1:8765">
+  <label for="token">Token</label>
+  <input id="token" placeholder="from server/config.json">
+  <small>The token is printed in the server window when it starts.</small>
+  <br><button id="save">Save &amp; test</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
