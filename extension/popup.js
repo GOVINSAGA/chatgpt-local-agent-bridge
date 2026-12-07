@@ -15,15 +15,24 @@ $("save").onclick = async () => {
   test();
 };
 
-async function test() {
+$("repair").onclick = async () => {
+  await chrome.storage.local.set({ serverUrl: $("url").value.trim() || DEFAULTS.serverUrl });
+  const r = await chrome.runtime.sendMessage({ type: "pair" });
+  if (r && r.token) $("token").value = r.token;
+  test(r && r.error);
+};
+
+async function test(pairError) {
   const st = $("status");
-  st.textContent = "Testing...";
+  st.textContent = "Connecting...";
   const r = await chrome.runtime.sendMessage({ type: "getConfig" });
   if (r && !r.error) {
+    const { token } = await chrome.storage.local.get(DEFAULTS);
+    $("token").value = token;
     st.className = "ok";
-    st.textContent = `Connected ✓\nmode: ${r.mode}   sandbox: ${r.sandbox}\nshell: ${r.shell}\nworkspace: ${r.workspace}`;
+    st.textContent = `Connected ✓ (paired automatically)\nmode: ${r.mode}   sandbox: ${r.sandbox}\nshell: ${r.shell}\nworkspace: ${r.workspace}`;
   } else {
     st.className = "bad";
-    st.textContent = "Not connected: " + (r ? r.error : "no response");
+    st.textContent = "Not connected: " + (pairError || (r ? r.error : "no response"));
   }
 }

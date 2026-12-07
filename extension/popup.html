@@ -8,20 +8,26 @@
   label { display: block; margin: 8px 0 3px; font-weight: 600; }
   input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #bbb; border-radius: 6px; }
   button { margin-top: 12px; padding: 7px 12px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+  button.alt { background: #e5e7eb; color: #111; }
   #status { margin-top: 10px; font-size: 12px; white-space: pre-wrap; }
   .ok { color: #15803d; } .bad { color: #b91c1c; }
   small { color: #666; }
+  details { margin-top: 10px; }
 </style>
 </head>
 <body>
   <h1>LLM Web Bridge</h1>
   <label for="url">Server URL</label>
   <input id="url" placeholder="http://127.0.0.1:8765">
-  <label for="token">Token</label>
-  <input id="token" placeholder="from server/config.json">
-  <small>The token is printed in the server window when it starts.</small>
-  <br><button id="save">Save &amp; test</button>
+  <small>The token is fetched from the server automatically.</small>
+  <br><button id="save">Save &amp; connect</button>
+  <button id="repair" class="alt">Pair again</button>
   <div id="status"></div>
+  <details>
+    <summary>Manual token (only if automatic pairing fails)</summary>
+    <label for="token">Token</label>
+    <input id="token" placeholder="from server/config.json">
+  </details>
   <script src="popup.js"></script>
 </body>
 </html>

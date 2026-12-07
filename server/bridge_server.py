@@ -23,6 +23,8 @@ import time
 import uuid
 import platform
 import fnmatch
+import hashlib
+import stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -31,6 +33,17 @@ VERSION = "0.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
+EXT_DIR = BASE_DIR.parent / "extension"
+RESTART_EXIT_CODE = 3  # start_server.bat starts the server again when it exits with this code
+PROJECT_DIR = BASE_DIR.parent           # the real project (outside the LLM's reach)
+BACKUP_DIRNAME = "claude-llm-bridge"    # read-only mirror of PROJECT_DIR inside the workspace
+LLM_DIRNAME = "llm-versions"            # where the LLM builds its own versions
+GUIDE_NAME = "WORKSPACE_GUIDE.txt"
+# never copied into the backup
+SYNC_SKIP_DIRS = {"workspace", "CREDENTIALS", "credentials", ".git", "__pycache__", ".ruff_cache",
+                  "node_modules", ".venv", "venv", ".idea", ".vscode"}
+SYNC_SKIP_FILES = {"config.json", ".env"}
+SYNC_SKIP_SUFFIXES = (".token", ".pyc", ".log")
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
@@ -48,6 +61,12 @@ DEFAULT_CONFIG = {
     "max_output_chars": 6000,
     # auto | powershell | pwsh | cmd | bash | sh
     "shell": "auto",
+    # restart the server by itself when bridge_server.py changes (needs start_server.bat)
+    "auto_restart": True,
+    # keep workspace/claude-llm-bridge an up-to-date mirror of the real project
+    "backup_sync": True,
+    # the LLM may read the backup (and the guide) but never change it
+    "backup_readonly": True,
     # commands matching any of these regexes are always refused, in every mode
     "blocked_patterns": [
         r"\bformat(\.com)?\s+[a-z]:",
@@ -138,7 +157,21 @@ class ToolError(Exception):
     pass
 
 
-def resolve_path(p: str | None, must_exist: bool = False) -> Path:
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def protected_paths() -> list[Path]:
+    """Read-only for the LLM: the backup copy of this project and the workspace guide."""
+    ws = workspace()
+    return [ws / BACKUP_DIRNAME, ws / GUIDE_NAME]
+
+
+def resolve_path(p: str | None, must_exist: bool = False, write: bool = False) -> Path:
     if not p:
         raise ToolError("missing 'path'")
     p = p.strip().strip('"').strip("'")
@@ -150,9 +183,26 @@ def resolve_path(p: str | None, must_exist: bool = False) -> Path:
             full.relative_to(ws)
         except ValueError:
             raise ToolError(f"path is outside the workspace and sandbox is on: {p}")
+    if write and CFG.get("backup_readonly", True):
+        for prot in protected_paths():
+            if _inside(full, prot) or (full == ws and prot.exists()):
+                raise ToolError(
+                    f"'{p}' is READ-ONLY (it is the backup of the real project / the guide). "
+                    f"Make your own version instead: copy from: {BACKUP_DIRNAME} to: {LLM_DIRNAME}/<name>, "
+                    f"then edit the files there. See {GUIDE_NAME}.")
     if must_exist and not full.exists():
         raise ToolError(f"not found: {p}")
     return full
+
+
+def make_writable(path: Path) -> None:
+    """Clear the read-only flag (copies of the backup would inherit it)."""
+    items = [path] + (list(path.rglob("*")) if path.is_dir() else [])
+    for f in items:
+        try:
+            os.chmod(f, os.stat(f).st_mode | stat.S_IWRITE)
+        except OSError:
+            pass
 
 
 def rel(p: Path) -> str:
@@ -256,7 +306,7 @@ def t_read_file(a, body):
 
 
 def t_write_file(a, body, append=False):
-    p = resolve_path(a.get("path"))
+    p = resolve_path(a.get("path"), write=True)
     if p.is_dir():
         raise ToolError("path is a directory")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +324,7 @@ def t_append_file(a, body):
 
 def t_replace_in_file(a, body):
     """Body format:  <<<<<<< FIND\\nold\\n=======\\nnew\\n>>>>>>> REPLACE"""
-    p = resolve_path(a.get("path"), must_exist=True)
+    p = resolve_path(a.get("path"), must_exist=True, write=True)
     m = re.search(r"<<<<<<<[^\n]*\n(.*?)\n=======\n(.*?)\n?>>>>>>>", body, re.S)
     if not m:
         raise ToolError("body must be: <<<<<<< FIND / old text / ======= / new text / >>>>>>> REPLACE")
@@ -291,13 +341,13 @@ def t_replace_in_file(a, body):
 
 
 def t_mkdir(a, body):
-    p = resolve_path(a.get("path"))
+    p = resolve_path(a.get("path"), write=True)
     p.mkdir(parents=True, exist_ok=True)
     return f"directory ready: {rel(p)}"
 
 
 def t_delete(a, body):
-    p = resolve_path(a.get("path"), must_exist=True)
+    p = resolve_path(a.get("path"), must_exist=True, write=True)
     if p == workspace():
         raise ToolError("refusing to delete the workspace root")
     if p.is_dir():
@@ -310,21 +360,23 @@ def t_delete(a, body):
 
 
 def t_move(a, body):
-    src = resolve_path(a.get("from") or a.get("src"), must_exist=True)
-    dst = resolve_path(a.get("to") or a.get("dst"))
+    src = resolve_path(a.get("from") or a.get("src"), must_exist=True, write=True)
+    dst = resolve_path(a.get("to") or a.get("dst"), write=True)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
     return f"moved {rel(src)} -> {rel(dst)}"
 
 
 def t_copy(a, body):
-    src = resolve_path(a.get("from") or a.get("src"), must_exist=True)
-    dst = resolve_path(a.get("to") or a.get("dst"))
+    src = resolve_path(a.get("from") or a.get("src"), must_exist=True)  # reading the backup is fine
+    dst = resolve_path(a.get("to") or a.get("dst"), write=True)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.is_dir():
-        shutil.copytree(src, dst, dirs_exist_ok=True)
+        shutil.copytree(src, dst, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "config.json"))
     else:
         shutil.copy2(src, dst)
+    make_writable(dst)  # copies of the read-only backup must be editable
     return f"copied {rel(src)} -> {rel(dst)}"
 
 
@@ -434,7 +486,7 @@ def _try_formatters(p: Path, candidates: list[list[str]]) -> str | None:
 
 
 def t_format(a, body):
-    p = resolve_path(a.get("path"), must_exist=True)
+    p = resolve_path(a.get("path"), must_exist=True, write=True)
     files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file() and not any(x in SKIP_DIRS for x in f.parts)]
     report = []
     py = sys.executable
@@ -603,9 +655,147 @@ def cleanup_jobs():
 
 # --------------------------------------------------------------------------- http
 
+def extension_version() -> dict:
+    """Fingerprint of each file in the extension folder. The extension compares these to
+    decide whether to hot-swap content.js or reload itself."""
+    files = {}
+    if EXT_DIR.is_dir():
+        for f in sorted(p for p in EXT_DIR.rglob("*") if p.is_file()):
+            try:
+                files[f.relative_to(EXT_DIR).as_posix()] = hashlib.sha1(f.read_bytes()).hexdigest()[:12]
+            except OSError:
+                pass
+    return {"version": hashlib.sha1(json.dumps(files, sort_keys=True).encode()).hexdigest()[:12], "files": files}
+
+
+def _project_files() -> dict[str, Path]:
+    """Files of the real project that belong in the backup (no workspace, secrets, caches)."""
+    ws = workspace()
+    out = {}
+    for root, dirs, files in os.walk(PROJECT_DIR):
+        r = Path(root)
+        dirs[:] = [d for d in dirs if d not in SYNC_SKIP_DIRS and (r / d).resolve() != ws]
+        for name in files:
+            if name in SYNC_SKIP_FILES or name.endswith(SYNC_SKIP_SUFFIXES):
+                continue
+            f = r / name
+            out[f.relative_to(PROJECT_DIR).as_posix()] = f
+    return out
+
+
+def sync_backup(verbose: bool = False) -> str:
+    """Mirror the real project into workspace/claude-llm-bridge and mark it read-only."""
+    dst_root = workspace() / BACKUP_DIRNAME
+    dst_root.mkdir(parents=True, exist_ok=True)
+    src = _project_files()
+    copied = removed = 0
+    for relp, s in src.items():
+        d = dst_root / relp
+        try:
+            if d.exists() and d.stat().st_size == s.stat().st_size and d.read_bytes() == s.read_bytes():
+                continue
+            d.parent.mkdir(parents=True, exist_ok=True)
+            if d.exists():
+                make_writable(d)
+            shutil.copy2(s, d)
+            copied += 1
+        except OSError as e:
+            print(f"[bridge] backup: could not copy {relp}: {e}")
+    for d in sorted(dst_root.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+        relp = d.relative_to(dst_root).as_posix()
+        try:
+            if d.is_file() and relp not in src:
+                make_writable(d)
+                d.unlink()
+                removed += 1
+            elif d.is_dir() and not any(d.iterdir()):
+                make_writable(d)
+                d.rmdir()
+        except OSError as e:
+            print(f"[bridge] backup: could not remove {relp}: {e}")
+    if CFG.get("backup_readonly", True):
+        for f in list(dst_root.rglob("*")) + [workspace() / GUIDE_NAME]:
+            if f.is_file():
+                try:
+                    os.chmod(f, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+                except OSError:
+                    pass
+    msg = f"backup synced: {copied} copied, {removed} removed -> {dst_root}"
+    if verbose or copied or removed:
+        print(f"[bridge] {msg}")
+    return msg
+
+
+def watch_project() -> None:
+    """Re-sync the backup a few seconds after any file of the real project changes."""
+    def snapshot():
+        snap = {}
+        for relp, f in _project_files().items():
+            try:
+                st = f.stat()
+                snap[relp] = (st.st_mtime, st.st_size)
+            except OSError:
+                pass
+        return snap
+    last = snapshot()
+    while True:
+        time.sleep(3)
+        try:
+            now = snapshot()
+            if now != last:
+                last = now
+                sync_backup()
+        except Exception as e:  # noqa: BLE001
+            print(f"[bridge] backup watcher error: {e}")
+
+
+RESTART_REQUESTED = threading.Event()
+
+
+def watch_own_code(server: ThreadingHTTPServer) -> None:
+    """Restart (exit with RESTART_EXIT_CODE) when bridge_server.py changes on disk.
+
+    Waits until no job is running and refuses to restart into code with a syntax error.
+    """
+    me = Path(__file__).resolve()
+    last = me.stat().st_mtime
+    while True:
+        time.sleep(2)
+        try:
+            now = me.stat().st_mtime
+        except OSError:
+            continue
+        if now == last:
+            continue
+        last = now
+        try:
+            compile(me.read_text(encoding="utf-8"), str(me), "exec")
+        except SyntaxError as e:
+            print(f"[bridge] bridge_server.py changed but has a syntax error (line {e.lineno}): {e.msg} - not restarting")
+            continue
+        while any(j.status == "running" for j in list(JOBS.values())):
+            time.sleep(1)
+        print("[bridge] bridge_server.py changed - restarting ...")
+        RESTART_REQUESTED.set()
+        server.shutdown()
+        return
+
+
+def workspace_tree(depth: int = 3, limit: int = 4000) -> str:
+    """Folder tree of the workspace, put into the setup prompt so the LLM knows the project layout."""
+    try:
+        tree = t_list_dir({"path": ".", "depth": str(depth)}, "")
+    except Exception as e:  # noqa: BLE001
+        return f"(could not list workspace: {e})"
+    if len(tree) > limit:
+        tree = tree[:limit] + "\n... (tree cut short - use list_dir for more)"
+    return tree
+
+
 def system_prompt() -> str:
     txt = PROMPT_PATH.read_text(encoding="utf-8") if PROMPT_PATH.exists() else "(system_prompt.md missing)"
-    return (txt.replace("{{OS}}", f"{platform.system()} {platform.release()}")
+    return (txt.replace("{{TREE}}", workspace_tree())
+               .replace("{{OS}}", f"{platform.system()} {platform.release()}")
                .replace("{{SHELL}}", pick_shell())
                .replace("{{WORKSPACE}}", str(workspace()))
                .replace("{{SANDBOX}}", "ON - only paths inside the workspace are allowed" if CFG["sandbox"]
@@ -629,6 +819,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _host_ok(self) -> bool:
+        # Blocks DNS-rebinding: a web page that points its own domain at 127.0.0.1
+        # still sends its own domain in the Host header.
+        port = CFG["port"]
+        host = (self.headers.get("Host") or "").lower()
+        if host in (f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"):
+            return True
+        self._send(403, {"error": "bad Host header"})
+        return False
+
+    def _pair(self):
+        """Hand the token to the Chrome extension automatically (no copy/paste).
+
+        Only a chrome-extension:// origin is accepted (web pages are refused), and the
+        first extension that pairs is remembered; others are refused until you remove
+        "paired_extension" from config.json.
+        """
+        origin = self.headers.get("Origin") or ""
+        if not origin.startswith("chrome-extension://"):
+            return self._send(403, {"error": "pairing is only allowed for the browser extension"})
+        ext_id = origin[len("chrome-extension://"):].strip("/")
+        with CFG_LOCK:
+            paired = CFG.get("paired_extension")
+            if paired and paired != ext_id:
+                print(f"[bridge] refused pairing from extension {ext_id} (paired with {paired})")
+                return self._send(403, {"error": "server is paired with another extension - remove "
+                                                 "'paired_extension' from server/config.json to re-pair"})
+            if not paired:
+                CFG["paired_extension"] = ext_id
+                save_config(CFG)
+                print(f"[bridge] paired with extension {ext_id}")
+        return self._send(200, {"token": CFG["token"]})
+
     def _authed(self) -> bool:
         tok = self.headers.get("X-Bridge-Token", "")
         if secrets.compare_digest(tok, CFG["token"]):
@@ -648,12 +871,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if not self._host_ok():
+            return
         if url.path == "/health":
             return self._send(200, {"ok": True, "version": VERSION})
         if not self._authed():
             return
         if url.path == "/config":
             return self._send(200, public_config())
+        if url.path == "/ext-version":
+            return self._send(200, extension_version())
         if url.path == "/prompt":
             return self._send(200, {"prompt": system_prompt()})
         if url.path == "/job":
@@ -664,6 +891,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        if not self._host_ok():
+            return
+        if url.path == "/pair":
+            return self._pair()
         if not self._authed():
             return
         try:
@@ -727,18 +958,34 @@ def main():
     if "--manual" in sys.argv:
         CFG["mode"] = "manual"
     workspace()
+    if "--sync-only" in sys.argv:  # used by sync_to_workspace.bat
+        print(sync_backup(verbose=True))
+        return
+    if CFG.get("backup_sync", True):
+        sync_backup(verbose=True)
+        threading.Thread(target=watch_project, daemon=True).start()
     srv = ThreadingHTTPServer((CFG["host"], int(CFG["port"])), Handler)
     print("=" * 64)
     print(f" LLM Web Bridge v{VERSION}  ->  http://{CFG['host']}:{CFG['port']}")
     print(f" workspace : {workspace()}")
     print(f" mode      : {CFG['mode']}    sandbox: {CFG['sandbox']}    shell: {pick_shell()}")
-    print(f" token     : {CFG['token']}")
-    print("   (paste the token into the extension popup once)")
+    if CFG.get("paired_extension"):
+        print(f" extension : paired ({CFG['paired_extension']}) - no token copy needed")
+    else:
+        print(" extension : not paired yet - it pairs automatically when you open a chat page")
+    print(f" auto      : server restarts itself when bridge_server.py changes: {bool(CFG.get('auto_restart'))}; "
+          f"extension hot-swaps content.js")
     print("=" * 64)
+    if CFG.get("auto_restart"):
+        threading.Thread(target=watch_own_code, args=(srv,), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n[bridge] stopped")
+    finally:
+        srv.server_close()
+    if RESTART_REQUESTED.is_set():
+        sys.exit(RESTART_EXIT_CODE)
 
 
 if __name__ == "__main__":

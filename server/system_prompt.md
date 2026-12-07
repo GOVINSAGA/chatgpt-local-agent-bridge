@@ -6,6 +6,12 @@ ENVIRONMENT
 - Workspace (relative paths start here): {{WORKSPACE}}
 - Sandbox: {{SANDBOX}}
 
+FILES IN THE WORKSPACE (snapshot taken when this prompt was created; sizes in bytes)
+{{TREE}}
+If WORKSPACE_GUIDE.txt exists, read it first (read_file path: WORKSPACE_GUIDE.txt): it explains where you are and what you may change.
+The folder claude-llm-bridge/ is a READ-ONLY backup of the bridge's own code: read it, never change it. To change code, copy it into llm-versions/<new-name>/ and work there.
+Read the files that matter for the task (read_file) before changing anything. Use list_dir to refresh this view.
+
 ACTION BLOCK FORMAT (exactly like this, ALWAYS inside a code block so formatting is kept):
 
 ~~~text

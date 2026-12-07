@@ -17,10 +17,11 @@ Python server runs them, and the results are pasted back into the chat automatic
 ## Setup (5 minutes)
 
 1. **Start the server** – double-click `start_server.bat` (needs Python 3.9+, no pip packages).
-   The first run creates `server/config.json` and prints a **token**.
+   The first run creates `server/config.json` with a secret token.
 2. **Load the extension** – open `chrome://extensions`, turn on *Developer mode*, click
    *Load unpacked* and pick the `extension` folder.
-3. **Connect** – click the extension icon, paste the token, *Save & test* → "Connected ✓".
+3. **Nothing to paste** – the extension fetches the token from the server by itself the first
+   time it connects ("pairing"). The popup should show *Connected ✓ (paired automatically)*.
 4. **Open ChatGPT or DeepSeek** – a dark *LLM Bridge* panel appears bottom-right.
    Click **Insert setup prompt**, press Send. The LLM replies `READY`.
 5. Give it a task, e.g. *"Create a Flask hello-world app in a folder `web`, run it once to check it imports."*
@@ -38,10 +39,40 @@ Always on, in both modes:
 - **Sandbox** (panel checkbox): file paths must stay inside the workspace folder (default `workspace/` next to this README). Turn it off to let the LLM work anywhere on the PC.
 - **Blocked commands**: things like `format C:`, `rm -rf /`, `diskpart`, `shutdown` are always refused (`blocked_patterns` in `config.json`).
 - **Loop limit**: after 30 automatic rounds the panel pauses itself.
-- The server only listens on `127.0.0.1` and requires the token.
+- The server only listens on `127.0.0.1` and requires the token. It hands the token out only to a
+  Chrome extension (web pages are refused), checks the Host header against DNS-rebinding tricks,
+  and locks to the first extension that pairs. To pair a different extension (or after moving
+  the `extension` folder, which changes its id), delete `"paired_extension"` from `server/config.json`
+  and restart the server.
 
 Panel switches: **Watch** = detect and run new replies automatically (off = use *Run last reply*).
 **Auto-send results** = press Send for you (off = results are only typed into the box).
+
+## Automatic updates (no manual reloads)
+
+| You change | What happens |
+|---|---|
+| `server/bridge_server.py` | The server restarts itself (when no job is running). If the new code has a syntax error it keeps running the old code and prints the error. Needs `start_server.bat`, which starts it again. Turn off with `"auto_restart": false` in `config.json`. |
+| `server/system_prompt.md`, `config.json` mode/sandbox via the panel | Used immediately, nothing to restart. |
+| `extension/content.js` | Hot-swapped into the open chat tabs within ~5 s - no extension reload, no page refresh. |
+| `extension/popup.html` / `popup.js` | Nothing needed - the popup is loaded fresh each time. |
+| `extension/background.js` / `manifest.json` | The panel says so. Click the reload icon of LLM Web Bridge on `chrome://extensions` once; open chat tabs re-attach (or refresh themselves when the chat box is empty). |
+
+## Letting the LLM see this project's own code (read-only backup)
+
+With the sandbox on, the LLM only sees `workspace/`:
+
+- `workspace/claude-llm-bridge/` - a **read-only backup** of this project. The running server keeps it
+  identical to the real code (on start, and a few seconds after any change). The LLM can read it but
+  every write/edit/delete/move there is refused, and the files carry the read-only flag.
+  `CREDENTIALS/`, `server/config.json`, `.env` and `.git` are never copied.
+  Server not running? Use `sync_to_workspace.bat`.
+- `workspace/llm-versions/<name>/` - where the LLM builds **its own versions**: it copies the backup there
+  and edits the copy. You review it and copy what you like into the real project.
+- `workspace/WORKSPACE_GUIDE.txt` - explains all this to the LLM (also read-only). The setup prompt tells
+  the LLM to read it first and includes the workspace folder tree.
+
+Settings: `"backup_sync"` and `"backup_readonly"` in `config.json` (both on by default).
 
 ## Tools available to the LLM
 
@@ -94,7 +125,8 @@ add it to `TOOLS` (and to `READ_TOOLS` if it changes nothing), and describe it i
 ## Troubleshooting
 
 - **Panel says "not reachable"** – the server window isn't running, or the port differs.
-- **401 bad token** – paste the token from `server/config.json` into the popup again.
+- **"paired with another extension"** – delete `"paired_extension"` from `server/config.json`, restart the server, click *Pair again* in the popup.
+- **Changed extension files not taking effect** – `content.js` swaps in by itself within a few seconds; for `background.js`/`manifest.json` click the reload icon on `chrome://extensions`.
 - **Reply not detected** – click *Run last reply*; if that also finds nothing, the site's
   selectors need updating (see above).
 - **Results typed but not sent** – the site's send button changed; turn off *Auto-send* and press Send yourself, or update `sendButton` in the adapter.

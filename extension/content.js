@@ -3,8 +3,14 @@
 // sends them to the local server, shows approval prompts (manual mode) and
 // pastes the results back into the chat box.
 (() => {
-  if (window.__llmBridgeLoaded) return;
-  window.__llmBridgeLoaded = true;
+  // After the extension reloads itself, a fresh copy of this script is injected into the
+  // open tab. The newest copy takes over; older copies notice and shut themselves down.
+  const ME = Math.random().toString(36).slice(2);
+  window.__llmBridgeActive = ME;
+  const alive = () => {
+    try { return window.__llmBridgeActive === ME && !!(chrome.runtime && chrome.runtime.id); }
+    catch (e) { return false; }
+  };
 
   // ------------------------------------------------------------------ site adapters
   // Websites change their HTML often. If a site stops working, update its selectors here.
@@ -233,9 +239,35 @@
     });
   }
 
-  let currentPath = location.pathname, prevCount = 0, seedAt = 0;
+  let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
   function tick() {
+    if (!alive()) {
+      clearInterval(timer);
+      // A newer copy took over: it removes our panel from the page (works across the
+      // extension's old and new script worlds) and/or replaces __llmBridgeActive.
+      const replaced = () => window.__llmBridgeActive !== ME || !host.isConnected;
+      if (replaced()) { if (host.isConnected) host.remove(); return; }
+      // The extension was reloaded and no new copy attached to this tab: refresh the page
+      // so the new copy loads - but never while you are typing or a reply is being written.
+      setStatus("extension updated - refreshing when idle");
+      const waitIdle = setInterval(() => {
+        if (replaced()) { clearInterval(waitIdle); if (host.isConnected) host.remove(); return; }
+        const el = site.input();
+        const typed = el ? ((el.value !== undefined ? el.value : el.innerText) || "").trim() : "";
+        if (!typed && !site.isGenerating()) { clearInterval(waitIdle); location.reload(); }
+        else setStatus("extension updated - will refresh when the chat box is empty");
+      }, 2000);
+      return;
+    }
     if (busy) return;
+    // every ~5 s: ask whether the extension files changed (it then reloads itself)
+    if (++ticks % 6 === 0) {
+      bg("checkUpdate").then((r) => {
+        if (!r || !r.needsReload) return;
+        const msg = `${r.needsReload.join(", ")} changed - click the reload icon of LLM Web Bridge on chrome://extensions (this tab re-attaches by itself)`;
+        if (msg !== lastReloadMsg) { lastReloadMsg = msg; log(msg, "bad"); setStatus("needs extension reload"); }
+      });
+    }
     // Opening another (old) conversation in the same tab: don't re-run its replies.
     // A brand-new chat (no messages before the URL changed) is not seeded.
     if (location.pathname !== currentPath) {
@@ -263,7 +295,9 @@
   }
 
   // ------------------------------------------------------------------ panel UI (shadow DOM)
+  document.querySelectorAll("[data-llm-bridge-panel]").forEach((el) => el.remove()); // old copy's panel
   const host = document.createElement("div");
+  host.setAttribute("data-llm-bridge-panel", ME);
   host.style.cssText = "position:fixed;z-index:2147483646;right:16px;bottom:90px;";
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `
@@ -423,6 +457,6 @@
   // Don't execute replies that were already on the page when it loaded.
   setTimeout(() => {
     seedExisting();
-    setInterval(tick, 800);
+    timer = setInterval(tick, 800);
   }, 2500);
 })();
