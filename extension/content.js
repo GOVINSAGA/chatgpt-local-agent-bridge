@@ -1,0 +1,428 @@
+// LLM Web Bridge - content script.
+// Watches the chat for finished assistant replies that contain @@BRIDGE blocks,
+// sends them to the local server, shows approval prompts (manual mode) and
+// pastes the results back into the chat box.
+(() => {
+  if (window.__llmBridgeLoaded) return;
+  window.__llmBridgeLoaded = true;
+
+  // ------------------------------------------------------------------ site adapters
+  // Websites change their HTML often. If a site stops working, update its selectors here.
+  const q = (sel) => document.querySelector(sel);
+  const qa = (sel) => Array.from(document.querySelectorAll(sel));
+  const visible = (el) => el && el.offsetParent !== null;
+  const lastVisible = (sel) => qa(sel).filter(visible).pop() || null;
+  // keep only elements that are not inside another element of the same list
+  const outermost = (els) => els.filter((el) => !els.some((o) => o !== el && o.contains(el)));
+  const stopButton = () =>
+    q('button[data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="停止"]');
+
+  const ADAPTERS = [
+    {
+      name: "ChatGPT",
+      match: /(^|\.)chatgpt\.com$|chat\.openai\.com$/,
+      // Verified on chatgpt.com, Dec 2026. Older markup kept as fallback.
+      messages: () => outermost(qa('[data-chatgpt-assistant-response], [data-message-author-role="assistant"]')),
+      isGenerating: () => {
+        if (q('button[data-testid="stop-button"], form button[aria-label="Stop"], form button[aria-label*="Stop" i]')) return true;
+        const m = outermost(qa("[data-chatgpt-assistant-response]")).pop();
+        return !!m && !m.hasAttribute("data-final-response"); // attribute appears when the reply is finished
+      },
+      messageId: (el) =>
+        el.querySelector("[data-response-body]")?.getAttribute("data-response-body") ||
+        el.getAttribute("data-message-id") || el.querySelector("[data-message-id]")?.getAttribute("data-message-id"),
+      input: () => q("#prompt-textarea") || lastVisible('form div[contenteditable="true"]') || lastVisible('div[contenteditable="true"]'),
+      sendButton: () => q('button[data-testid="send-button"], #composer-submit-button, form button[aria-label="Send"], form button[type="submit"]'),
+    },
+    {
+      name: "DeepSeek",
+      match: /chat\.deepseek\.com$/,
+      // Verified on chat.deepseek.com, Dec 2026.
+      messages: () => qa(".ds-markdown").filter((el) => !el.closest(".ds-think-content")),
+      // A finished reply gets a row of copy/regenerate buttons next to its .ds-message
+      // wrapper; while streaming that row is missing. If DeepSeek drops these classes,
+      // fall back to the "text stopped changing" timer only.
+      isGenerating: () => {
+        if (stopButton()) return true;
+        if (!q(".ds-button--iconLabelTertiary")) return false;
+        const m = qa(".ds-markdown").filter((el) => !el.closest(".ds-think-content")).pop();
+        const wrap = m && m.closest(".ds-message");
+        return !!wrap && !wrap.parentElement.querySelector(".ds-button--iconLabelTertiary");
+      },
+      input: () => lastVisible("textarea"),
+      sendButton: () => null, // the send button is an unlabeled div; Enter works
+    },
+    {
+      name: "Gemini",
+      match: /gemini\.google\.com$/,
+      messages: () => qa("message-content, .model-response-text"),
+      isGenerating: () => !!stopButton(),
+      input: () => lastVisible('.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"]'),
+      sendButton: () => q('button[aria-label*="Send" i]'),
+    },
+    {
+      name: "Generic",
+      match: /.*/,
+      messages: () => qa('.markdown, .prose, .message-content, [data-role="assistant"], [data-message-author-role="assistant"]'),
+      isGenerating: () => !!stopButton(),
+      input: () => lastVisible('textarea, div[contenteditable="true"]'),
+      sendButton: () => q('button[data-testid="send-button"], button[aria-label*="Send" i], button[type="submit"]'),
+    },
+  ];
+  const site = ADAPTERS.find((a) => a.match.test(location.hostname));
+
+  // ------------------------------------------------------------------ settings & state
+  const STABLE_MS = 2500;       // reply must stop changing for this long
+  const MAX_AUTO_LOOPS = 30;    // safety stop for runaway loops
+  const PROMPT_MARKER = "connected to my local computer through a tool bridge";
+
+  const store = {
+    get: (k, d) => { try { const v = localStorage.getItem("llmBridge." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set: (k, v) => { try { localStorage.setItem("llmBridge." + k, JSON.stringify(v)); } catch {} },
+  };
+  let watching = store.get("watching", true);
+  let autoSend = store.get("autoSend", true);
+  let busy = false;
+  let loops = 0;
+  let lastText = "", lastChange = 0;
+  const processed = new Set(JSON.parse(sessionStorage.getItem("llmBridge.processed") || "[]"));
+  const markProcessed = (k) => {
+    processed.add(k);
+    sessionStorage.setItem("llmBridge.processed", JSON.stringify([...processed].slice(-300)));
+  };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bg = (type, payload) =>
+    new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type, payload }, (r) =>
+          resolve(r || { error: chrome.runtime.lastError?.message || "no response" }));
+      } catch (e) {
+        resolve({ error: "extension was reloaded - refresh this page" });
+      }
+    });
+  const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+
+  // ------------------------------------------------------------------ reading replies
+  function bridgeText(msgEl) {
+    const parts = [];
+    // ChatGPT (2026) renders code blocks as div[data-code-block-source], not <pre>
+    outermost(Array.from(msgEl.querySelectorAll("pre, [data-code-block-source]"))).forEach((pre) => {
+      const code = pre.querySelector("code") || pre;
+      const t = code.innerText || code.textContent || "";
+      if (t.includes("@@BRIDGE")) parts.push(t);
+    });
+    let text = parts.join("\n");
+    if (!text) {
+      const t = msgEl.innerText || "";
+      text = t.includes("@@BRIDGE") ? t : "";
+    }
+    if (text.includes(PROMPT_MARKER)) return ""; // never execute the setup prompt itself
+    return text;
+  }
+
+  function lastReply() {
+    const msgs = site.messages();
+    if (!msgs.length) return null;
+    const el = msgs[msgs.length - 1];
+    return { el, index: msgs.length - 1, text: bridgeText(el) };
+  }
+
+  // Message ids are more reliable than positions (ChatGPT virtualises long threads).
+  const msgKey = (el, index) => (site.messageId && site.messageId(el)) || "#" + index;
+  const keyFor = (r) => location.pathname + "|" + msgKey(r.el, r.index) + "|" + hash(r.text);
+  const isComplete = (t) => (t.match(/@@END/g) || []).length >= (t.match(/@@BRIDGE/g) || []).length;
+
+  // ------------------------------------------------------------------ writing into the chat box
+  async function setInput(el, text) {
+    el.focus();
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    // contenteditable editors (ProseMirror, Quill...): select all, then paste
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(200);
+    if (!(el.innerText || "").trim()) document.execCommand("insertText", false, text);
+  }
+
+  function pressEnter(el) {
+    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent("keydown", opts));
+    el.dispatchEvent(new KeyboardEvent("keypress", opts));
+    el.dispatchEvent(new KeyboardEvent("keyup", opts));
+  }
+
+  async function sendToChat(text, send) {
+    const el = site.input();
+    if (!el) {
+      await navigator.clipboard.writeText(text).catch(() => {});
+      log("Chat box not found - results copied to clipboard, paste them manually.", "bad");
+      return;
+    }
+    await setInput(el, text);
+    if (!send) { log("Results placed in the chat box - press Send.", "ok"); return; }
+    await sleep(500);
+    for (let i = 0; i < 20; i++) {
+      const btn = site.sendButton && site.sendButton();
+      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") { btn.click(); return; }
+      if (!btn) break;
+      await sleep(250);
+    }
+    pressEnter(el);
+  }
+
+  // ------------------------------------------------------------------ running a job
+  async function runReply(r, { manual = false } = {}) {
+    if (busy) return;
+    busy = true;
+    markProcessed(keyFor(r));
+    setStatus("running");
+    try {
+      const start = await bg("execute", { text: r.text });
+      if (start.error) { log(start.error, "bad"); return; }
+      if (!start.job_id) { log("No @@BRIDGE blocks found in the last reply."); return; }
+      log(`Running ${start.count} action(s)...`);
+      let shownPending = -1;
+      let job;
+      while (true) {
+        job = await bg("job", { id: start.job_id });
+        if (job.error) { log(job.error, "bad"); return; }
+        renderProgress(job);
+        if (job.pending && job.pending.index !== shownPending) {
+          shownPending = job.pending.index;
+          showApproval(start.job_id, job.pending, job.total);
+        } else if (!job.pending && shownPending !== -1) {
+          hideApproval();
+          shownPending = -1;
+        }
+        if (job.status === "done") break;
+        await sleep(job.pending ? 600 : 400);
+      }
+      hideApproval();
+      const ok = job.results.filter((x) => x.ok).length;
+      log(`Done: ${ok}/${job.total} succeeded.`, ok === job.total ? "ok" : "bad");
+      if (!manual) loops++;
+      if (loops >= MAX_AUTO_LOOPS) {
+        watching = false; store.set("watching", false); syncControls();
+        log(`Paused after ${MAX_AUTO_LOOPS} automatic rounds (safety limit). Turn Watch back on to continue.`, "bad");
+        await sendToChat(job.report, false);
+        return;
+      }
+      await sendToChat(job.report, autoSend);
+    } finally {
+      busy = false;
+      setStatus(watching ? "watching" : "paused");
+    }
+  }
+
+  // ------------------------------------------------------------------ watcher
+  function seedExisting() {
+    site.messages().forEach((el, i) => {
+      const t = bridgeText(el);
+      if (t) markProcessed(location.pathname + "|" + msgKey(el, i) + "|" + hash(t));
+    });
+  }
+
+  let currentPath = location.pathname, prevCount = 0, seedAt = 0;
+  function tick() {
+    if (busy) return;
+    // Opening another (old) conversation in the same tab: don't re-run its replies.
+    // A brand-new chat (no messages before the URL changed) is not seeded.
+    if (location.pathname !== currentPath) {
+      currentPath = location.pathname;
+      if (prevCount > 0) seedAt = Date.now() + 2500;
+      return;
+    }
+    if (seedAt) {
+      if (Date.now() < seedAt) return;
+      seedAt = 0;
+      seedExisting();
+      return;
+    }
+    prevCount = site.messages().length;
+    const r = lastReply();
+    if (!r || !r.text) {
+      if (r && !site.isGenerating()) loops = 0; // reply without actions = task finished
+      return;
+    }
+    if (processed.has(keyFor(r))) return;
+    if (r.text !== lastText) { lastText = r.text; lastChange = Date.now(); return; }
+    if (Date.now() - lastChange < STABLE_MS || site.isGenerating() || !isComplete(r.text)) return;
+    if (!watching) { setStatus("reply waiting - press Run"); return; }
+    runReply(r);
+  }
+
+  // ------------------------------------------------------------------ panel UI (shadow DOM)
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;z-index:2147483646;right:16px;bottom:90px;";
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    .p { width: 340px; background: #111827; color: #e5e7eb; border: 1px solid #374151; border-radius: 12px;
+         box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 12px; overflow: hidden; }
+    .h { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #1f2937; cursor: pointer; user-select: none; }
+    .h b { flex: 1; font-size: 13px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; }
+    .dot.watching { background: #22c55e; } .dot.running { background: #f59e0b; } .dot.err { background: #ef4444; }
+    .b { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+    .p.min .b { display: none; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
+    select, button { font-size: 12px; border-radius: 6px; border: 1px solid #4b5563; background: #374151; color: #f9fafb; padding: 4px 8px; cursor: pointer; }
+    button:hover { background: #4b5563; }
+    button.go { background: #16a34a; border-color: #16a34a; } button.no { background: #b91c1c; border-color: #b91c1c; }
+    .log { max-height: 130px; overflow: auto; background: #0b1220; border-radius: 6px; padding: 6px; line-height: 1.4; }
+    .log div.ok { color: #4ade80; } .log div.bad { color: #f87171; }
+    .prog div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ap { display: none; border: 1px solid #f59e0b; border-radius: 8px; padding: 8px; background: #1c1917; }
+    .ap.show { display: block; }
+    .ap h4 { margin: 0 0 4px; color: #fbbf24; font-size: 12px; }
+    .ap pre { max-height: 180px; overflow: auto; background: #0b0b0b; padding: 6px; border-radius: 6px; margin: 6px 0;
+              white-space: pre-wrap; word-break: break-word; font: 11px Consolas, monospace; color: #e5e7eb; }
+    .muted { color: #9ca3af; }
+  </style>
+  <div class="p" id="panel">
+    <div class="h" id="hdr"><span class="dot" id="dot"></span><b>LLM Bridge · ${site.name}</b><span class="muted" id="st"></span></div>
+    <div class="b">
+      <div class="row">
+        <label><input type="checkbox" id="watch"> Watch</label>
+        <label><input type="checkbox" id="autosend"> Auto-send results</label>
+        <label>Mode <select id="mode"><option value="manual">manual approve</option><option value="auto">automatic</option></select></label>
+      </div>
+      <div class="row">
+        <button id="setup">Insert setup prompt</button>
+        <button id="run">Run last reply</button>
+        <label><input type="checkbox" id="sandbox"> Sandbox</label>
+      </div>
+      <div class="ap" id="ap">
+        <h4 id="apTitle"></h4>
+        <div id="apArgs" class="muted"></div>
+        <pre id="apBody"></pre>
+        <div class="row">
+          <button class="go" id="apYes">Approve</button>
+          <button class="no" id="apNo">Reject</button>
+          <button id="apAll">Approve all</button>
+          <button id="apNone">Reject all</button>
+        </div>
+      </div>
+      <div class="log prog" id="prog"></div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>`;
+  document.documentElement.appendChild(host);
+  const $ = (id) => root.getElementById(id);
+
+  function log(msg, cls = "") {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.textContent = new Date().toLocaleTimeString() + "  " + msg;
+    $("log").prepend(d);
+    while ($("log").childElementCount > 60) $("log").lastChild.remove();
+  }
+  function setStatus(s) {
+    $("st").textContent = s;
+    $("dot").className = "dot " + (s === "watching" ? "watching" : s === "running" ? "running" : s.startsWith("error") ? "err" : "");
+  }
+  function renderProgress(job) {
+    const p = $("prog");
+    p.innerHTML = "";
+    job.results.forEach((r) => {
+      const d = document.createElement("div");
+      d.className = r.ok ? "ok" : "bad";
+      d.textContent = `${r.ok ? "✓" : r.rejected ? "⊘" : "✗"} #${r.index + 1} ${r.summary}`;
+      p.appendChild(d);
+    });
+    if (job.status !== "done") {
+      const d = document.createElement("div");
+      d.className = "muted";
+      d.textContent = job.pending ? `… waiting for your approval (#${job.pending.index + 1}/${job.total})` : `… ${job.results.length}/${job.total}`;
+      p.appendChild(d);
+    }
+  }
+
+  let currentApproval = null;
+  function showApproval(jobId, pend, total) {
+    currentApproval = jobId;
+    $("apTitle").textContent = `Approve action #${pend.index + 1} of ${total}: ${pend.tool}`;
+    $("apArgs").textContent = Object.entries(pend.args).map(([k, v]) => `${k}: ${v}`).join("   ") || "(no arguments)";
+    $("apBody").textContent = pend.body ? pend.body + (pend.body_len > pend.body.length ? "\n… (truncated preview)" : "") : "(no body)";
+    $("apBody").style.display = pend.body ? "block" : "none";
+    $("ap").classList.add("show");
+    $("panel").classList.remove("min");
+    document.title = "⚠ Approve - " + document.title.replace(/^⚠ Approve - /, "");
+  }
+  function hideApproval() {
+    currentApproval = null;
+    $("ap").classList.remove("show");
+    document.title = document.title.replace(/^⚠ Approve - /, "");
+  }
+  async function decide(decision) {
+    if (!currentApproval) return;
+    const id = currentApproval;
+    hideApproval();
+    const r = await bg("approve", { job_id: id, decision });
+    if (r.error) log(r.error, "bad");
+  }
+  $("apYes").onclick = () => decide("approve");
+  $("apNo").onclick = () => decide("reject");
+  $("apAll").onclick = () => decide("approve_all");
+  $("apNone").onclick = () => decide("reject_all");
+
+  function syncControls() {
+    $("watch").checked = watching;
+    $("autosend").checked = autoSend;
+    setStatus(busy ? "running" : watching ? "watching" : "paused");
+  }
+  $("hdr").onclick = () => { $("panel").classList.toggle("min"); store.set("min", $("panel").classList.contains("min")); };
+  if (store.get("min", false)) $("panel").classList.add("min");
+  $("watch").onchange = (e) => { watching = e.target.checked; loops = 0; store.set("watching", watching); syncControls(); };
+  $("autosend").onchange = (e) => { autoSend = e.target.checked; store.set("autoSend", autoSend); };
+  $("mode").onchange = async (e) => {
+    const r = await bg("setConfig", { mode: e.target.value });
+    if (r.error) log(r.error, "bad"); else log("Mode: " + r.mode, "ok");
+  };
+  $("sandbox").onchange = async (e) => {
+    const r = await bg("setConfig", { sandbox: e.target.checked });
+    if (r.error) log(r.error, "bad"); else log("Sandbox " + (r.sandbox ? "ON (workspace only)" : "OFF (whole PC)"), r.sandbox ? "ok" : "bad");
+  };
+  $("setup").onclick = async () => {
+    const r = await bg("prompt");
+    if (r.error) return log(r.error, "bad");
+    await sendToChat(r.prompt, false);
+    log("Setup prompt inserted - review and press Send.", "ok");
+  };
+  $("run").onclick = () => {
+    const r = lastReply();
+    if (!r || !r.text) return log("Last reply has no @@BRIDGE blocks.");
+    loops = 0;
+    runReply(r, { manual: true });
+  };
+
+  async function refreshServer() {
+    const c = await bg("getConfig");
+    if (c.error) { setStatus("error"); log(c.error + "  (set the token in the extension popup)", "bad"); return; }
+    $("mode").value = c.mode;
+    $("sandbox").checked = c.sandbox;
+    log(`Connected. mode=${c.mode}, sandbox=${c.sandbox}, shell=${c.shell}`, "ok");
+  }
+
+  // ------------------------------------------------------------------ start
+  syncControls();
+  refreshServer();
+  // Don't execute replies that were already on the page when it loaded.
+  setTimeout(() => {
+    seedExisting();
+    setInterval(tick, 800);
+  }, 2500);
+})();
