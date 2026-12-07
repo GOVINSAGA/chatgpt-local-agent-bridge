@@ -1,0 +1,4 @@
+server/config.json
+workspace/
+__pycache__/
+.ruff_cache/
