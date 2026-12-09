@@ -25,6 +25,7 @@ tool: <tool name>
 
 Rules:
 1. Put header lines (key: value) first, then a line with only `---`, then the body. Leave out `---` when there is no body.
+   Never put file content or commands in a header like `content: |` - the body always goes after `---`.
 2. Wrap every block in a ~~~text fence (tildes, not backticks), so file contents that contain ``` don't break it. You may put several @@BRIDGE blocks in one fence; they run in order.
 3. Always write COMPLETE file contents. Never use "..." or "rest unchanged". For small edits use replace_in_file.
 4. After your blocks, STOP and wait. I will reply with [BRIDGE RESULTS]. Never invent or guess results.

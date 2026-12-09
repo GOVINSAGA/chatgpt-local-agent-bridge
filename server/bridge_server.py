@@ -25,11 +25,12 @@ import platform
 import fnmatch
 import hashlib
 import stat
+import textwrap
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -124,6 +125,8 @@ def workspace() -> Path:
 # --------------------------------------------------------------------------- parsing
 
 BLOCK_RE = re.compile(r"@@BRIDGE[^\n]*\n(.*?)\n?[ \t]*@@END", re.S)
+HEADER_RE = re.compile(r"^\s*([A-Za-z_][\w-]*)\s*:\s?(.*)$")   # key: value
+BODY_KEYS = {"content", "code", "command", "body", "text", "script"}  # header keys that mean "body"
 
 
 def parse_blocks(text: str) -> list[dict]:
@@ -149,9 +152,23 @@ def parse_blocks(text: str) -> list[dict]:
                 break
             if not line.strip():
                 continue
-            if ":" in line:
-                k, v = line.split(":", 1)
-                header[k.strip().lower()] = v.strip()
+            hm = HEADER_RE.match(line)
+            if not hm:
+                # Not a "key: value" line and no --- yet: the LLM forgot the separator.
+                # Treat this line and everything after it as the body.
+                body_lines = lines[i:]
+                break
+            k, v = hm.group(1).lower(), hm.group(2).strip()
+            if k in BODY_KEYS:
+                # LLMs often write YAML style:  content: |   followed by indented lines,
+                # or  command: dir  on one line. Both mean "this is the body".
+                rest = lines[i + 1:]
+                if v in ("|", "|-", "|+", ">", ">-", ""):
+                    body_lines = textwrap.dedent("\n".join(rest)).split("\n")
+                else:
+                    body_lines = [v] + rest
+                break
+            header[k] = v
         body = "\n".join(body_lines) if body_lines is not None else ""
         tool = header.pop("tool", "").strip().lower()
         actions.append({"tool": tool, "args": header, "body": body})
@@ -314,6 +331,10 @@ def t_read_file(a, body):
 
 def t_write_file(a, body, append=False):
     p = resolve_path(a.get("path"), write=True)
+    if not body.strip() and not as_bool(a.get("allow_empty")):
+        raise ToolError("no file content received - nothing was written. Put the COMPLETE file content "
+                        "after a line containing only --- (do not use a 'content:' header). "
+                        "To really create an empty file add 'allow_empty: true'.")
     if p.is_dir():
         raise ToolError("path is a directory")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -556,8 +577,15 @@ def needs_approval(tool: str) -> bool:
 
 
 def describe(action: dict) -> str:
-    args = " ".join(f"{k}={v}" for k, v in action["args"].items())
-    return f"{action['tool']} {args}".strip()
+    """Short one-line summary of an action for the report and the panel."""
+    parts = []
+    for k, v in action["args"].items():
+        v = str(v)
+        parts.append(f"{k}={v[:60] + '...' if len(v) > 60 else v}")
+    s = f"{action['tool']} {' '.join(parts)}".strip()
+    if action.get("body"):
+        s += f" (+{len(action['body'])} chars)"
+    return s if len(s) <= 200 else s[:197] + "..."
 
 
 class Job:

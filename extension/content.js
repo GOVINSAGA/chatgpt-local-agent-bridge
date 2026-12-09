@@ -177,14 +177,33 @@
     }
     await setInput(el, text);
     if (!send) { log("Results placed in the chat box - press Send.", "ok"); return; }
-    await sleep(500);
-    for (let i = 0; i < 20; i++) {
-      const btn = site.sendButton && site.sendButton();
-      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") { btn.click(); return; }
-      if (!btn) break;
-      await sleep(250);
+    // Long pastes can become an attachment that needs a moment to process, and a click on a
+    // not-yet-ready Send button is silently ignored. So: click, then CHECK that the message
+    // actually left the composer; retry for up to ~20 s.
+    const pending = () => {
+      const box = site.input();
+      const typed = box ? ((box.value !== undefined ? box.value : box.innerText) || "").trim() : "";
+      const form = (box || el).closest("form");
+      const attachment = form && form.querySelector('[aria-label*="Remove pasted text" i], [aria-label*="Remove file" i]');
+      return !!typed || !!attachment;
+    };
+    const findSend = () => {
+      const form = el.closest("form");
+      const inForm = form && form.querySelector('button[data-testid="send-button"], button[aria-label="Send"], button[type="submit"]');
+      return inForm || (site.sendButton && site.sendButton());
+    };
+    await sleep(700);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (!pending()) return; // sent
+      const btn = findSend();
+      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") btn.click();
+      else if (!btn && attempt % 4 === 3) pressEnter(site.input() || el);
+      await sleep(1000);
     }
-    pressEnter(el);
+    if (pending()) {
+      log("Could not send the results automatically - please press Send.", "bad");
+      setStatus("results waiting - press Send");
+    }
   }
 
   // ------------------------------------------------------------------ running a job

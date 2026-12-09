@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | see git log |
+| 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | see git log |
+| 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | `00a910e` |
 | 0.6.0 | 2026-12-08 | Push mailbox: commits without a terminal | `2981a88` |
 | 0.5.0 | 2026-12-08 | Read-only backup + LLM's own versions | `43911df` |
 | 0.4.0 | 2026-12-08 | Self-updating extension, self-restarting server | `43911df` |
@@ -33,6 +34,25 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 All versions have the same 14 tools; the growth is in reliability, safety and automation.
 
 ---
+
+## 0.6.2 - Fix: empty files from YAML-style blocks, results not sent
+Found in real use: ChatGPT built a 3-file website, then the loop "stopped".
+**Problem 1 (data loss).** ChatGPT wrote `content: |` + indented code instead of the `---` separator.
+The parser read every code line as a header, the body was empty, and three **0-byte files were
+reported as OK**. The echoed "headers" also blew the report up to ~12,000 characters.
+**Problem 2 (stalled loop).** ChatGPT turns long pastes into an attachment; the extension clicked
+Send before it was ready, the click was ignored, and nothing checked that the message went out.
+**Change.**
+- Parser accepts the common variants: `content: |` (YAML block, dedented), `command: dir` (inline),
+  and a forgotten `---` (first non-`key: value` line starts the body). Header keys must look like keys.
+- `write_file` / `append_file` refuse an empty body with an instruction the model can act on
+  (`allow_empty: true` to create an empty file on purpose).
+- Action summaries are capped (values at 60 chars, line at 200) and show the body size instead.
+- `sendToChat` clicks the Send button of the composer's own form, then verifies that the composer
+  and any pasted-text attachment are gone, retrying for ~20 s; otherwise the panel asks you to press Send.
+- Setup prompt: explicit rule against `content:` headers.
+**Why it's better.** Tolerant of how real models actually write, and it never reports success for
+an empty write; a long result can no longer stall the loop silently.
 
 ## 0.6.1 - Fix: self-restart could interrupt a push
 **Problem.** A change to `bridge_server.py` made the server restart itself. The restart waited for
