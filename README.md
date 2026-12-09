@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.6.2** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.7.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -59,6 +59,22 @@ Panel switches: **Watch** = detect and run new replies automatically (off = use 
 | `extension/content.js` | Hot-swapped into the open chat tabs within ~5 s - no extension reload, no page refresh. |
 | `extension/popup.html` / `popup.js` | Nothing needed - the popup is loaded fresh each time. |
 | `extension/background.js` / `manifest.json` | The panel says so. Click the reload icon of LLM Web Bridge on `chrome://extensions` once; open chat tabs re-attach (or refresh themselves when the chat box is empty). |
+
+## Working on your own projects (VS Code)
+
+The LLM can work directly in any project folder - open the same folder in VS Code and you see every
+change live in the editor and in Source Control.
+
+1. In the panel click **+ Add folder**, paste the project's full path (VS Code: right-click the folder
+   -> *Copy Path*) and click **Add & use**.
+2. Start a **new chat** and click **Insert setup prompt** - the prompt now describes *that* project
+   (folder tree, "follow the existing structure and tooling").
+3. Give it a task. Relative paths and `run` commands work inside the project.
+
+Switch between projects with the **Project** dropdown; `bridge` is the bridge's own workspace (backup +
+guide). Projects are stored in `"workspaces"` in `server/config.json`. For safety the server refuses a
+whole drive, your home folder, and any folder that is or contains the live bridge code.
+Keep **Sandbox** on so the LLM stays inside the chosen project; use your project's git to review or undo.
 
 ## Pushing to GitHub automatically ("push mailbox")
 

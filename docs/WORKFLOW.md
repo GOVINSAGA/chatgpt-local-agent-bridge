@@ -10,8 +10,9 @@ The history on GitHub and the story in `docs/` always match.
 2. **Test it** (server tool / extension / live site, whatever the change touches).
 3. **Bump the version** when behaviour changes:
    - `VERSION` in `server/bridge_server.py`
-   - `"version"` in `extension/manifest.json` (only when the extension changed; editing the manifest
-     needs one click on the reload icon in `chrome://extensions`)
+   - `"version"` in `extension/manifest.json` only when `background.js` or `manifest.json` change -
+     those need the one-click reload anyway. `content.js` changes hot-swap without a reload, so the
+     manifest version is left alone for them (the extension version can lag the server version).
    - patch `0.6.1` = bug fix · minor `0.7.0` = new feature
 4. **Update the docs**
    - `docs/EVOLUTION.md`: add an entry at the top (*Problem → Change → Why it's better*) and a row in

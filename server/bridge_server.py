@@ -30,7 +30,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -40,6 +40,7 @@ PROJECT_DIR = BASE_DIR.parent           # the real project (outside the LLM's re
 BACKUP_DIRNAME = "claude-llm-bridge"    # read-only mirror of PROJECT_DIR inside the workspace
 LLM_DIRNAME = "llm-versions"            # where the LLM builds its own versions
 GUIDE_NAME = "WORKSPACE_GUIDE.txt"
+BRIDGE_WORKSPACE = PROJECT_DIR / "workspace"  # the bridge's own workspace: backup + guide live here
 # never copied into the backup
 # "push mailbox": a request file dropped here makes the server commit + push the project
 PUSH_DIR = PROJECT_DIR / ".bridge"
@@ -55,7 +56,10 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
     "token": "",
+    # current workspace folder (one of "workspaces" or any allowed folder)
     "workspace": str(BASE_DIR.parent / "workspace"),
+    # named workspaces you can switch between from the panel, e.g. your VS Code projects
+    "workspaces": {"bridge": str(BASE_DIR.parent / "workspace")},
     # "auto"   -> every action runs immediately
     # "manual" -> actions that change things or run code wait for approval
     "mode": "manual",
@@ -190,8 +194,9 @@ def _inside(child: Path, parent: Path) -> bool:
 
 
 def protected_paths() -> list[Path]:
-    """Read-only for the LLM: the backup copy of this project and the workspace guide."""
-    ws = workspace()
+    """Read-only for the LLM: the backup copy of this project and the workspace guide.
+    They always live in the bridge's own workspace, whichever workspace is active."""
+    ws = BRIDGE_WORKSPACE.resolve()
     return [ws / BACKUP_DIRNAME, ws / GUIDE_NAME]
 
 
@@ -705,11 +710,11 @@ def extension_version() -> dict:
 
 def _project_files() -> dict[str, Path]:
     """Files of the real project that belong in the backup (no workspace, secrets, caches)."""
-    ws = workspace()
+    skip = {workspace(), BRIDGE_WORKSPACE.resolve()}
     out = {}
     for root, dirs, files in os.walk(PROJECT_DIR):
         r = Path(root)
-        dirs[:] = [d for d in dirs if d not in SYNC_SKIP_DIRS and (r / d).resolve() != ws]
+        dirs[:] = [d for d in dirs if d not in SYNC_SKIP_DIRS and (r / d).resolve() not in skip]
         for name in files:
             if name in SYNC_SKIP_FILES or name.endswith(SYNC_SKIP_SUFFIXES):
                 continue
@@ -720,7 +725,7 @@ def _project_files() -> dict[str, Path]:
 
 def sync_backup(verbose: bool = False) -> str:
     """Mirror the real project into workspace/claude-llm-bridge and mark it read-only."""
-    dst_root = workspace() / BACKUP_DIRNAME
+    dst_root = BRIDGE_WORKSPACE.resolve() / BACKUP_DIRNAME
     dst_root.mkdir(parents=True, exist_ok=True)
     src = _project_files()
     copied = removed = 0
@@ -749,7 +754,7 @@ def sync_backup(verbose: bool = False) -> str:
         except OSError as e:
             print(f"[bridge] backup: could not remove {relp}: {e}")
     if CFG.get("backup_readonly", True):
-        for f in list(dst_root.rglob("*")) + [workspace() / GUIDE_NAME]:
+        for f in list(dst_root.rglob("*")) + [BRIDGE_WORKSPACE.resolve() / GUIDE_NAME]:
             if f.is_file():
                 try:
                     os.chmod(f, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
@@ -909,7 +914,15 @@ def workspace_tree(depth: int = 3, limit: int = 4000) -> str:
 
 def system_prompt() -> str:
     txt = PROMPT_PATH.read_text(encoding="utf-8") if PROMPT_PATH.exists() else "(system_prompt.md missing)"
+    in_bridge_ws = workspace() == BRIDGE_WORKSPACE.resolve()
+    note = ("The folder claude-llm-bridge/ is a READ-ONLY backup of the bridge's own code: read it, never "
+            "change it. To change code, copy it into llm-versions/<new-name>/ and work there."
+            if in_bridge_ws else
+            f"This workspace is the user's project '{current_workspace_name() or workspace().name}'. The user has it "
+            "open in VS Code and sees every change live. Follow the project's existing structure, style and "
+            "tooling (read README / package.json / requirements first). Keep changes focused on the task.")
     return (txt.replace("{{TREE}}", workspace_tree())
+               .replace("{{WORKSPACE_NOTE}}", note)
                .replace("{{OS}}", f"{platform.system()} {platform.release()}")
                .replace("{{SHELL}}", pick_shell())
                .replace("{{WORKSPACE}}", str(workspace()))
@@ -1050,9 +1063,10 @@ class Handler(BaseHTTPRequestHandler):
                     CFG["sandbox"] = bool(data["sandbox"])
                 if "auto_approve_reads" in data:
                     CFG["auto_approve_reads"] = bool(data["auto_approve_reads"])
-                if data.get("workspace"):
-                    CFG["workspace"] = str(Path(os.path.expanduser(data["workspace"])).resolve())
-                    workspace()
+                try:
+                    apply_workspace_change(data)
+                except ToolError as e:
+                    return self._send(400, {"error": str(e)})
                 save_config(CFG)
             print(f"[bridge] config: mode={CFG['mode']} sandbox={CFG['sandbox']} workspace={CFG['workspace']}")
             return self._send(200, public_config())
@@ -1062,7 +1076,67 @@ class Handler(BaseHTTPRequestHandler):
 
 def public_config() -> dict:
     return {k: CFG[k] for k in ("mode", "sandbox", "auto_approve_reads", "workspace", "command_timeout")} | {
-        "shell": pick_shell(), "version": VERSION, "tools": list(TOOLS)}
+        "shell": pick_shell(), "version": VERSION, "tools": list(TOOLS),
+        "workspaces": CFG.get("workspaces", {}), "workspace_name": current_workspace_name()}
+
+
+# --------------------------------------------------------------------------- project workspaces
+
+def validate_workspace(path: str) -> Path:
+    """A folder the LLM may use as its workspace. Refuses dangerous choices."""
+    if not path or not str(path).strip():
+        raise ToolError("no folder given")
+    p = Path(os.path.expanduser(str(path).strip().strip('"'))).resolve()
+    if not p.is_dir():
+        raise ToolError(f"folder does not exist: {p}")
+    if p.parent == p:
+        raise ToolError(f"refusing a whole drive as workspace: {p}")
+    if p == Path.home().resolve():
+        raise ToolError("refusing your whole home folder as workspace - pick a project folder")
+    proj, bws = PROJECT_DIR.resolve(), BRIDGE_WORKSPACE.resolve()
+    if _inside(proj, p) or (_inside(p, proj) and not _inside(p, bws)):
+        raise ToolError("refusing a folder that is or contains the live bridge code - the LLM could break "
+                        "the bridge it runs on. Use a separate project folder.")
+    return p
+
+
+def current_workspace_name() -> str:
+    cur = workspace()
+    for name, path in CFG.get("workspaces", {}).items():
+        try:
+            if Path(path).resolve() == cur:
+                return name
+        except OSError:
+            continue
+    return ""
+
+
+def apply_workspace_change(data: dict) -> None:
+    """/config: add_workspace {name, path} | remove_workspace name | workspace_name name | workspace path."""
+    wss = CFG.setdefault("workspaces", {})
+    wss.setdefault("bridge", str(BRIDGE_WORKSPACE.resolve()))
+    add = data.get("add_workspace")
+    if add:
+        p = validate_workspace(add.get("path", ""))
+        name = re.sub(r"[^\w.-]+", "-", str(add.get("name") or p.name)).strip("-") or "project"
+        wss[name] = str(p)
+        CFG["workspace"] = str(p)
+        print(f"[bridge] workspace added: {name} -> {p}")
+    if data.get("remove_workspace"):
+        name = data["remove_workspace"]
+        if name == "bridge":
+            raise ToolError("the 'bridge' workspace cannot be removed")
+        removed = wss.pop(name, None)
+        if removed and Path(removed).resolve() == workspace():
+            CFG["workspace"] = wss["bridge"]  # the active one was removed: back to the bridge workspace
+    if data.get("workspace_name"):
+        name = data["workspace_name"]
+        if name not in wss:
+            raise ToolError(f"unknown workspace '{name}'")
+        CFG["workspace"] = str(validate_workspace(wss[name]) if name != "bridge" else BRIDGE_WORKSPACE.resolve())
+    if data.get("workspace"):
+        CFG["workspace"] = str(validate_workspace(data["workspace"]))
+    workspace()
 
 
 def main():

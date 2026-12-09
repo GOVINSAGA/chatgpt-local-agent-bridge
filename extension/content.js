@@ -358,6 +358,14 @@
         <button id="run">Run last reply</button>
         <label><input type="checkbox" id="sandbox"> Sandbox</label>
       </div>
+      <div class="row">
+        <label>Project <select id="ws"></select></label>
+        <button id="wsAddToggle" title="Add a project folder (e.g. one you have open in VS Code)">+ Add folder</button>
+      </div>
+      <div class="row" id="wsAddRow" style="display:none">
+        <input id="wsPath" placeholder="E:\\projects\\my-app" style="flex:1;min-width:180px;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid #4b5563;background:#0b1220;color:#f9fafb">
+        <button id="wsAdd" class="go">Add &amp; use</button>
+      </div>
       <div class="ap" id="ap">
         <h4 id="apTitle"></h4>
         <div id="apArgs" class="muted"></div>
@@ -449,6 +457,41 @@
     const r = await bg("setConfig", { sandbox: e.target.checked });
     if (r.error) log(r.error, "bad"); else log("Sandbox " + (r.sandbox ? "ON (workspace only)" : "OFF (whole PC)"), r.sandbox ? "ok" : "bad");
   };
+  function renderWorkspaces(c) {
+    const sel = $("ws");
+    sel.innerHTML = "";
+    const entries = Object.entries(c.workspaces || {});
+    if (!c.workspace_name) entries.push(["(custom)", c.workspace]);
+    for (const [name, path] of entries) {
+      const o = document.createElement("option");
+      o.value = name; o.textContent = name; o.title = path;
+      if (name === (c.workspace_name || "(custom)")) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.title = c.workspace;
+  }
+  function workspaceChanged(c) {
+    renderWorkspaces(c);
+    log(`Workspace: ${c.workspace_name || "(custom)"} -> ${c.workspace}. Start a NEW chat and click "Insert setup prompt" so the LLM sees this project.`, "ok");
+  }
+  $("ws").onchange = async (e) => {
+    if (e.target.value === "(custom)") return;
+    const r = await bg("setConfig", { workspace_name: e.target.value });
+    if (r.error) { log(r.error, "bad"); refreshServer(); } else workspaceChanged(r);
+  };
+  $("wsAddToggle").onclick = () => {
+    const row = $("wsAddRow");
+    row.style.display = row.style.display === "none" ? "flex" : "none";
+    if (row.style.display === "flex") $("wsPath").focus();
+  };
+  $("wsAdd").onclick = async () => {
+    const path = $("wsPath").value.trim();
+    if (!path) return log("Paste the full folder path first (in VS Code: right-click a folder -> Copy Path).", "bad");
+    const r = await bg("setConfig", { add_workspace: { path } });
+    if (r.error) return log(r.error, "bad");
+    $("wsPath").value = ""; $("wsAddRow").style.display = "none";
+    workspaceChanged(r);
+  };
   $("setup").onclick = async () => {
     const r = await bg("prompt");
     if (r.error) return log(r.error, "bad");
@@ -467,7 +510,8 @@
     if (c.error) { setStatus("error"); log(c.error + "  (set the token in the extension popup)", "bad"); return; }
     $("mode").value = c.mode;
     $("sandbox").checked = c.sandbox;
-    log(`Connected. mode=${c.mode}, sandbox=${c.sandbox}, shell=${c.shell}`, "ok");
+    renderWorkspaces(c);
+    log(`Connected. mode=${c.mode}, sandbox=${c.sandbox}, shell=${c.shell}, project=${c.workspace_name || c.workspace}`, "ok");
   }
 
   // ------------------------------------------------------------------ start

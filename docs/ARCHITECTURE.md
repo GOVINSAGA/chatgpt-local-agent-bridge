@@ -255,6 +255,21 @@ E:\claude-llm-bridge\              real project  (outside the sandbox)
 This is the same idea as a staging environment: the running system and the system under development
 are separate, so an experiment can't take down the tool that runs it.
 
+### 7.1 Project workspaces (use with VS Code)
+The active workspace can be switched to any project folder from the panel (`"workspaces"` in
+`config.json`, `apply_workspace_change()` / `validate_workspace()`):
+
+- The bridge's own workspace (`BRIDGE_WORKSPACE`) is fixed: the backup mirror and the guide always
+  live there and stay read-only, so switching projects never copies bridge files into a project.
+- `validate_workspace()` refuses a drive root, the home folder, and any folder that is or contains the
+  live bridge code (the LLM must not be able to edit the bridge it runs on).
+- The setup prompt adapts: in a project it shows that project's tree and tells the model to follow
+  the existing structure and tooling; in the bridge workspace it explains the read-only backup.
+- The user keeps the project open in VS Code, so edits appear live, and git gives review and undo.
+
+This is option A of the VS Code roadmap; option B (a VS Code extension that sends tasks and editor
+context to the chat through the server) builds on it.
+
 ---
 
 ## 8. Operating without manual steps
@@ -322,7 +337,7 @@ any model, survives Markdown rendering, and keeps every action visible in the tr
 - Long-running processes (dev servers) block until timeout → planned: background processes with logs.
 - No undo → planned: automatic backup of a file before it is overwritten.
 - Gemini / Qwen / Mistral / Grok adapters are untested guesses.
-- Planned: file upload into the chat, web download tool, history of past jobs.
+- Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, history of past jobs.
 
 ---
 

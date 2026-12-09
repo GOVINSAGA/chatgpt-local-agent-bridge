@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | see git log |
+| 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | see git log |
+| 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | `7465e9f` |
 | 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | `00a910e` |
 | 0.6.0 | 2026-12-08 | Push mailbox: commits without a terminal | `2981a88` |
 | 0.5.0 | 2026-12-08 | Read-only backup + LLM's own versions | `43911df` |
@@ -34,6 +35,21 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 All versions have the same 14 tools; the growth is in reliability, safety and automation.
 
 ---
+
+## 0.7.0 - Project workspaces: work in your VS Code projects
+**Problem.** The LLM could only work in the bridge's own `workspace/`. To use the web chat for real
+coding, it has to work in the user's projects - the folders open in VS Code.
+**Change.**
+- Named workspaces in `config.json` and a **Project** dropdown + **Add folder** in the panel; switching
+  is validated server-side (`validate_workspace()`: no drive root, no home folder, nothing that is or
+  contains the live bridge code).
+- The read-only backup and the guide moved to a fixed `BRIDGE_WORKSPACE`, so they stay protected and are
+  never copied into a project, whichever workspace is active.
+- The setup prompt adapts to the active workspace (project tree + "follow the existing structure and
+  tooling" vs. the backup rules in the bridge workspace).
+**Why it's better.** The web chat becomes a coding agent for any project: open the folder in VS Code,
+pick it in the panel, and every change shows up live in the editor and in git. This is step A of the
+VS Code roadmap (B: a VS Code extension; C: an OpenAI-compatible endpoint).
 
 ## 0.6.2 - Fix: empty files from YAML-style blocks, results not sent
 Found in real use: ChatGPT built a 3-file website, then the loop "stopped".
