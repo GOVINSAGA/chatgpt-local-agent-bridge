@@ -14,6 +14,8 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
+**Version 0.6.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+
 ## Setup (5 minutes)
 
 1. **Start the server** – double-click `start_server.bat` (needs Python 3.9+, no pip packages).
