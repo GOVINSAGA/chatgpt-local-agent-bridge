@@ -29,7 +29,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -820,12 +820,19 @@ def handle_push_request() -> None:
     print(f"[bridge] push request: {'OK ' + res.get('commit', '') if res['ok'] else 'FAILED - ' + res['error'][:200]}")
 
 
+PUSH_BUSY = threading.Event()  # set while a commit/push is running; blocks self-restart
+
+
 def watch_push_requests() -> None:
     while True:
         time.sleep(2)
-        if PUSH_REQUEST.exists():
-            time.sleep(0.5)  # let the writer finish
-            handle_push_request()
+        if PUSH_REQUEST.exists() and not RESTART_REQUESTED.is_set():
+            PUSH_BUSY.set()
+            try:
+                time.sleep(0.5)  # let the writer finish
+                handle_push_request()
+            finally:
+                PUSH_BUSY.clear()
 
 
 RESTART_REQUESTED = threading.Event()
@@ -852,7 +859,8 @@ def watch_own_code(server: ThreadingHTTPServer) -> None:
         except SyntaxError as e:
             print(f"[bridge] bridge_server.py changed but has a syntax error (line {e.lineno}): {e.msg} - not restarting")
             continue
-        while any(j.status == "running" for j in list(JOBS.values())):
+        # never restart in the middle of a job or a commit/push
+        while any(j.status == "running" for j in list(JOBS.values())) or PUSH_BUSY.is_set():
             time.sleep(1)
         print("[bridge] bridge_server.py changed - restarting ...")
         RESTART_REQUESTED.set()

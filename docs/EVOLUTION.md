@@ -10,6 +10,7 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
+| 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | see git log |
 | 0.6.0 | 2026-12-08 | Push mailbox: commits without a terminal | `2981a88` |
 | 0.5.0 | 2026-12-08 | Read-only backup + LLM's own versions | `43911df` |
 | 0.4.0 | 2026-12-08 | Self-updating extension, self-restarting server | `43911df` |
@@ -32,6 +33,15 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 All versions have the same 14 tools; the growth is in reliability, safety and automation.
 
 ---
+
+## 0.6.1 - Fix: self-restart could interrupt a push
+**Problem.** A change to `bridge_server.py` made the server restart itself. The restart waited for
+running jobs but not for a commit/push from the push mailbox - so a push that included server code
+could be cut off halfway. It surfaced when the version-bump commit raced its own restart.
+**Change.** A `PUSH_BUSY` flag is set while the mailbox commits and pushes; `watch_own_code()`
+waits for it, and no new push starts once a restart has been requested.
+**Why it's better.** Publishing a server change is now safe: commit and push always finish
+before the server restarts.
 
 ## 0.6.0 - Push mailbox (`2981a88`)
 **Problem.** Publishing each change needed a terminal on the PC with a GitHub login. The AI
