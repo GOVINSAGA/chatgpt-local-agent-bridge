@@ -1,0 +1,109 @@
+# Evolution - how LLM Web Bridge grew
+
+Every feature or fix is a commit, and every commit that changes behaviour adds an entry here:
+**the problem → what changed → why it is better**. Newest first.
+How this is maintained: [WORKFLOW.md](WORKFLOW.md). How the system works: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
+
+## At a glance
+
+| Version | Date | Theme | Commit(s) |
+|---|---|---|---|
+| 0.6.0 | 2026-12-08 | Push mailbox: commits without a terminal | `2981a88` |
+| 0.5.0 | 2026-12-08 | Read-only backup + LLM's own versions | `43911df` |
+| 0.4.0 | 2026-12-08 | Self-updating extension, self-restarting server | `43911df` |
+| 0.3.0 | 2026-12-07 | Automatic pairing (no token copy/paste) | `43911df` |
+| 0.2.0 | 2026-12-07 | The LLM understands the project (workspace copy, guide, tree in prompt) | `43911df` |
+| 0.1.1 | 2026-12-07 | Verified on live ChatGPT and DeepSeek | `a6e0c48` |
+| 0.1.0 | 2026-12-07 | First working bridge | `9f277d2` … `a6e0c48`, `0a9fbe6` |
+
+> Note: versions 0.2.0–0.5.0 were built in one session and published together in `43911df`.
+> From 0.6.0 on, every feature is its own commit.
+
+### Growth (line counts measured from each commit)
+
+| Version (commit) | Server lines | Extension lines | Safety layers | Manual steps left for the user |
+|---|---|---|---|---|
+| 0.1.x (`a6e0c48`) | 745 | 547 | token, sandbox, approvals, blocked commands, loop limit | paste token; reload extension + refresh tab after changes; restart server; push by hand |
+| 0.2–0.5 (`43911df`) | 992 | 693 | + origin-locked pairing, DNS-rebinding check, read-only mirror of itself | one click for background/manifest changes; push by hand |
+| 0.6.0 (`2981a88`) | 1074 | 693 | + secrets check before every commit | one click for background/manifest changes |
+
+All versions have the same 14 tools; the growth is in reliability, safety and automation.
+
+---
+
+## 0.6.0 - Push mailbox (`2981a88`)
+**Problem.** Publishing each change needed a terminal on the PC with a GitHub login. The AI
+assistant writing the code has file access to the project folder, but not to the user's Windows
+login - by design.
+**Change.** The server watches `.bridge/push_request.json`. A request (just a commit message) makes it
+run `git add -A`, check the staged files for secrets, then commit and push with the PC's own Git
+login, writing the hash or the error to `.bridge/push_result.json`.
+**Why it's better.** One-step publishing after every feature, credentials never leave the PC, and
+a secret can't be committed by accident (`CREDENTIALS/`, `config.json`, `.env`, `*.token`,
+`workspace/` are refused). Tested against a real remote, including a deliberately staged secret.
+
+## 0.5.0 - Read-only backup, LLM's own versions (`43911df`)
+**Problem.** Giving the web LLM a copy of the code meant it could edit that copy, and the user
+might confuse its edits with the real thing.
+**Change.** `workspace/claude-llm-bridge/` became a **mirror** that the server keeps identical to
+the real project (on start and a few seconds after any change). The server refuses writes to it and to
+the guide, and the files carry the read-only flag. The LLM builds its own versions in
+`workspace/llm-versions/<name>/`.
+**Why it's better.** A clean staging model: the running bridge can't be broken from inside a chat,
+experiments are isolated and reviewable, and the LLM always sees current code.
+
+## 0.4.0 - Self-updating extension, self-restarting server (`43911df`)
+**Problem.** Every code change needed: reload the extension, refresh the chat tab, restart the server.
+**Change.**
+- Server: `watch_own_code()` restarts the server when `bridge_server.py` changes, after checking that
+  the new code compiles and no job is running; `start_server.bat` relaunches it.
+- Extension: per-file hashes from `/ext-version`; a changed `content.js` is hot-swapped into open
+  tabs, and the old instance hands over to the new one.
+**Lesson.** `chrome.runtime.reload()` was implemented first, and testing showed it **unloads the
+extension for good**. It was replaced by hot-swap, plus a one-click notice for the rare
+`background.js`/`manifest.json` changes.
+**Why it's better.** Most changes (site selectors live in `content.js`) apply within ~5 s with no clicks.
+
+## 0.3.0 - Automatic pairing (`43911df`)
+**Problem.** The user had to copy a token from the server window into the extension popup.
+**Change.** `POST /pair` hands out the token, but only to a `chrome-extension://` origin, only on a
+genuine `127.0.0.1`/`localhost` Host header (blocks DNS rebinding), and only to the first extension that
+pairs. On a 401 the extension re-pairs once by itself.
+**Why it's better.** Zero setup friction, with *more* security than a pasted token (origin lock).
+
+## 0.2.0 - The LLM understands the project (`43911df`)
+**Problem.** With the sandbox on, the web LLM saw an empty workspace and knew nothing about the code.
+**Change.** A copy of the project in the workspace, `WORKSPACE_GUIDE.txt` (where you are, the rules, the
+architecture), and the live folder tree embedded in the setup prompt.
+**Why it's better.** The model starts with a map instead of exploring blindly, and it knows the real
+code is deliberately out of reach.
+
+## 0.1.1 - Verified on live sites (`a6e0c48`)
+**Problem.** The first selectors came from common knowledge of ChatGPT's HTML. On the live site,
+ChatGPT had changed its markup: no `<pre>` code blocks, new reply container, new send button.
+**Change.** Adapters rewritten from the live DOM: ChatGPT `[data-chatgpt-assistant-response]`,
+`div[data-code-block-source]`, finished = `data-final-response`; DeepSeek finished = the action-button row
+appears. Messages are keyed by id, because ChatGPT virtualises long threads.
+**Why it's better.** Proven end-to-end with the real models: ChatGPT (create → run → format → re-run →
+TASK COMPLETE) and DeepSeek (create → test → 3× `replace_in_file` → re-test → delete → TASK COMPLETE).
+
+## 0.1.0 - First working bridge (`9f277d2` … `a6e0c48`, `0a9fbe6`)
+**Problem.** Use a web chat as the "brain" for local tasks without an API key.
+**Change.** Chrome extension (content script, background relay, popup) + Python stdlib server with
+14 tools, the `@@BRIDGE` text protocol, auto/manual modes with approval cards, sandbox, blocked
+commands, token auth, loop limit. `.gitignore` hardened for the `CREDENTIALS/` folder (`0a9fbe6`).
+**Why it matters.** The core loop - read reply → run → paste results → continue - working with no
+dependencies to install.
+
+---
+
+### Template for new entries
+
+```markdown
+## X.Y.Z - Short title (`<commit>`)
+**Problem.** What hurt, or what was missing.
+**Change.** What was built (files / functions).
+**Why it's better.** The measurable or visible improvement; any lesson learned.
+```
