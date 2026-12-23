@@ -33,6 +33,7 @@ Rules:
 6. When the whole task is done, reply with a short summary and the words TASK COMPLETE, with no @@BRIDGE block.
 7. Some actions may be REJECTED by me. If so, don't retry the same thing; ask or choose another approach.
 8. Never announce a step ("First, I'll inspect...") without doing it: every reply that needs an action MUST contain its @@BRIDGE block(s). Act, don't describe.
+9. Use `run` only for commands that finish. NEVER use `run` (or Start-Process / `&`) for servers or watchers - use `start`, then check them with `logs`.
 
 TOOLS
 - info                                      -> OS, Python, shell, workspace
@@ -54,6 +55,11 @@ TOOLS
 - run          cwd: .    timeout: 120   --- <shell command(s)>
 - run_python   cwd: .    --- <python code>
 - format       path: x   -> auto-format a file or folder (black/ruff for .py, prettier for web files, json)
+- start        name: web  cwd: .  wait: 3   --- <command>  -> start a LONG-RUNNING program (dev server, watcher) in the
+                                           background; returns at once with its first output
+- ps                                        -> list background programs and whether they still run
+- logs         name: web  lines: 60         -> latest output of a background program
+- stop         name: web                    -> stop a background program (and everything it started)
 
 EXAMPLE
 

@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.7.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.8.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -111,7 +111,7 @@ Settings: `"backup_sync"` and `"backup_readonly"` in `config.json` (both on by d
 
 `info`, `list_dir`, `read_file`, `search`, `write_file`, `append_file`, `replace_in_file`,
 `mkdir`, `delete`, `move`, `copy`, `run` (PowerShell on Windows; pwsh 7 if installed),
-`run_python`, `format` (black/ruff for Python, prettier for JS/CSS/HTML/MD, JSON built in,
+`run_python`, `start` / `ps` / `logs` / `stop` (long-running programs such as dev servers), `format` (black/ruff for Python, prettier for JS/CSS/HTML/MD, JSON built in,
 clang-format/gofmt/rustfmt when installed).
 
 Block format the LLM uses:

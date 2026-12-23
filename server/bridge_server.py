@@ -26,11 +26,13 @@ import fnmatch
 import hashlib
 import stat
 import textwrap
+import tempfile
+import signal
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -95,7 +97,7 @@ DEFAULT_CONFIG = {
     ],
 }
 
-READ_TOOLS = {"read_file", "list_dir", "search", "info"}
+READ_TOOLS = {"read_file", "list_dir", "search", "info", "ps", "logs"}
 
 CFG_LOCK = threading.RLock()
 CFG: dict = {}
@@ -274,29 +276,152 @@ def shell_argv(cmd: str, shell: str) -> list[str]:
     return [shell, "-c", cmd]
 
 
-def run_process(argv: list[str], cwd: Path, timeout: int) -> str:
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a process AND everything it started (otherwise children keep running)."""
     try:
-        proc = subprocess.run(
-            argv, cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=timeout, env=env,
-        )
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode("utf-8", "replace")
-        err = (e.stderr or b"").decode("utf-8", "replace")
-        raise ToolError(f"timed out after {timeout}s\nstdout:\n{truncate(out)}\nstderr:\n{truncate(err)}")
-    except FileNotFoundError:
-        raise ToolError(f"program not found: {argv[0]}")
-    out = proc.stdout.decode("utf-8", "replace")
-    err = proc.stderr.decode("utf-8", "replace")
-    parts = [f"exit code: {proc.returncode}"]
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, timeout=15)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _spawn_kwargs() -> dict:
+    # own process group, so the whole tree can be stopped on timeout
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def run_process(argv: list[str], cwd: Path, timeout: int) -> str:
+    """Run a command and return its output.
+
+    Output goes to temporary FILES, not pipes: a program started in the background by the
+    command (e.g. a dev server via Start-Process or `&`) inherits the output handles and would
+    keep pipes open forever, so the bridge would wait forever. With files we only wait for the
+    command itself, and on timeout we stop the whole process tree.
+    """
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+        try:
+            proc = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=fo, stderr=fe,
+                                    env=env, **_spawn_kwargs())
+        except FileNotFoundError:
+            raise ToolError(f"program not found: {argv[0]}")
+        try:
+            rc = proc.wait(timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            rc, timed_out = None, True
+        fo.seek(0)
+        fe.seek(0)
+        out = fo.read().decode("utf-8", "replace")
+        err = fe.read().decode("utf-8", "replace")
+    if timed_out:
+        raise ToolError(f"timed out after {timeout}s - the command and everything it started were stopped.\n"
+                        "To start something that keeps running (a dev server, a watcher), use the `start` tool.\n"
+                        f"stdout:\n{truncate(out)}\nstderr:\n{truncate(err)}")
+    parts = [f"exit code: {rc}"]
     if out.strip():
         parts.append("stdout:\n" + truncate(out.rstrip()))
     if err.strip():
         parts.append("stderr:\n" + truncate(err.rstrip()))
-    if proc.returncode != 0:
+    if rc != 0:
         raise ToolError("\n".join(parts))
     return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- background processes
+
+BACKGROUND: dict[str, dict] = {}  # name -> {"proc", "cmd", "cwd", "log", "started"}
+
+
+def _log_dir() -> Path:
+    d = workspace() / ".bridge_logs"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def t_start(a, body):
+    """Start a long-running command (dev server, watcher) in the background and return at once."""
+    cmd = body.strip() or a.get("command", "")
+    if not cmd:
+        raise ToolError("no command given (put it after the --- line)")
+    check_blocked(cmd)
+    name = re.sub(r"[^\w.-]+", "-", a.get("name") or cmd.split()[0]).strip("-")[:40] or "proc"
+    old = BACKGROUND.get(name)
+    if old and old["proc"].poll() is None:
+        raise ToolError(f"'{name}' is already running (pid {old['proc'].pid}). Use stop first, or another name.")
+    cwd = resolve_path(a.get("cwd") or ".", must_exist=True)
+    shell = pick_shell(a.get("shell"))
+    log = _log_dir() / f"{name}.log"
+    lf = open(log, "wb")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    proc = subprocess.Popen(shell_argv(cmd, shell), cwd=str(cwd), stdin=subprocess.DEVNULL,
+                            stdout=lf, stderr=subprocess.STDOUT, env=env, **_spawn_kwargs())
+    lf.close()
+    BACKGROUND[name] = {"proc": proc, "cmd": cmd, "cwd": str(cwd), "log": log, "started": time.time()}
+    wait = min(float(a.get("wait", 3) or 3), 20)
+    time.sleep(wait)  # let it start, so early errors show up now
+    state = "running" if proc.poll() is None else f"EXITED with code {proc.returncode}"
+    return (f"started '{name}' (pid {proc.pid}) - {state} after {wait:g}s\n"
+            f"log: {rel(log)}\n--- first output ---\n{_tail(log, 40) or '(no output yet)'}")
+
+
+def _tail(path: Path, lines: int = 60) -> str:
+    try:
+        txt = path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return truncate("\n".join(txt.rstrip().split("\n")[-lines:]))
+
+
+def t_stop(a, body):
+    name = (a.get("name") or body.strip())
+    if not name:
+        raise ToolError("missing 'name' (see the ps tool)")
+    bp = BACKGROUND.get(name)
+    if not bp:
+        raise ToolError(f"no background process named '{name}'")
+    if bp["proc"].poll() is None:
+        kill_tree(bp["proc"])
+        try:
+            bp["proc"].wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+    return f"stopped '{name}'\n--- last output ---\n{_tail(bp['log'], 20)}"
+
+
+def t_ps(a, body):
+    if not BACKGROUND:
+        return "no background processes (start one with the start tool)"
+    rows = []
+    for name, bp in BACKGROUND.items():
+        rc = bp["proc"].poll()
+        state = "running" if rc is None else f"exited ({rc})"
+        rows.append(f"{name}: pid {bp['proc'].pid}, {state}, {int(time.time() - bp['started'])}s, cmd: {bp['cmd'][:80]}")
+    return "\n".join(rows)
+
+
+def t_logs(a, body):
+    name = (a.get("name") or body.strip())
+    bp = BACKGROUND.get(name)
+    if not bp:
+        raise ToolError(f"no background process named '{name}'")
+    lines = int(a.get("lines", 60) or 60)
+    state = "running" if bp["proc"].poll() is None else f"exited ({bp['proc'].returncode})"
+    return f"{name} ({state}) - last {lines} lines of {rel(bp['log'])}:\n{_tail(bp['log'], lines)}"
 
 
 def check_blocked(cmd: str) -> None:
@@ -413,7 +538,7 @@ def t_copy(a, body):
     return f"copied {rel(src)} -> {rel(dst)}"
 
 
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".bridge_tmp", ".idea", ".vscode"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".bridge_tmp", ".bridge_logs", ".idea", ".vscode"}
 
 
 def t_list_dir(a, body):
@@ -568,6 +693,10 @@ TOOLS = {
     "run": t_run,
     "run_python": t_run_python,
     "format": t_format,
+    "start": t_start,
+    "stop": t_stop,
+    "ps": t_ps,
+    "logs": t_logs,
 }
 
 
@@ -893,7 +1022,10 @@ def watch_own_code(server: ThreadingHTTPServer) -> None:
             print(f"[bridge] bridge_server.py changed but has a syntax error (line {e.lineno}): {e.msg} - not restarting")
             continue
         # never restart in the middle of a job or a commit/push
-        while any(j.status == "running" for j in list(JOBS.values())) or PUSH_BUSY.is_set():
+        # (a job is given at most command_timeout + 60 s - a stuck job must not block updates forever)
+        deadline = time.time() + int(CFG.get("command_timeout", 120)) + 60
+        while PUSH_BUSY.is_set() or (any(j.status == "running" for j in list(JOBS.values()))
+                                     and time.time() < deadline):
             time.sleep(1)
         print("[bridge] bridge_server.py changed - restarting ...")
         RESTART_REQUESTED.set()

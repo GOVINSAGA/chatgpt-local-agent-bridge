@@ -90,7 +90,8 @@ newlines. A header + raw body format is far more robust (the same idea as HTTP o
 
 **Tools** (all in `bridge_server.py`, functions named `t_<tool>`):
 `info`, `list_dir`, `read_file`, `search`, `write_file`, `append_file`, `replace_in_file`, `mkdir`,
-`delete`, `move`, `copy`, `run` (PowerShell on Windows, bash elsewhere), `run_python`, `format`
+`delete`, `move`, `copy`, `run` (PowerShell on Windows, bash elsewhere), `run_python`,
+`start` / `ps` / `logs` / `stop` (background programs such as dev servers), `format`
 (black / ruff / prettier / clang-format / gofmt / rustfmt, whichever is installed).
 
 ---
@@ -183,7 +184,7 @@ on any machine with Python 3.9+, no `pip install`.
 |---|---|
 | Parsing | `parse_blocks()` - regex over `@@BRIDGE … @@END`, header/body split |
 | Paths & safety | `resolve_path()` (sandbox + read-only check), `protected_paths()`, `check_blocked()` |
-| Execution | `t_*` tool functions, `run_process()` (timeout, UTF-8, output trimming), `pick_shell()` |
+| Execution | `t_*` tool functions, `run_process()` (output to temp files, timeout kills the whole process tree, UTF-8, trimming), `t_start()` background processes with log files, `pick_shell()` |
 | Jobs | `class Job` - runs actions in a thread, pauses on `threading.Event` for approvals |
 | Reporting | `build_report()` - the text pasted back into the chat |
 | HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/ext-version` |
@@ -222,7 +223,7 @@ layered, and each layer assumes the others can fail.
 | LLM breaks the bridge it depends on | Real code is outside the sandbox; the in-workspace copy is a **read-only mirror** (server-side refusal + read-only file flag + re-sync heals manual tampering) |
 | Destructive commands | `blocked_patterns` (format, `rm -rf /`, diskpart, shutdown …) refused in every mode |
 | Runaway loops | Max 30 automatic rounds, then the panel pauses itself |
-| Hanging processes | Per-command timeout, `stdin` closed |
+| Hanging processes | Per-command timeout that stops the whole process tree; output captured via files so background children can't hold a job open; `stdin` closed; servers go through `start` |
 | Prompt injection (a web page or file tells the LLM to do harm) | **Manual mode**: the human sees every change before it runs |
 | Secrets pushed to GitHub | `.gitignore` + the push mailbox refuses to commit `CREDENTIALS/`, `config.json`, `.env`, `*.token`, `workspace/` |
 
@@ -330,7 +331,14 @@ showed ChatGPT had changed its markup: replies, code blocks and the send button 
 selectors. DeepSeek needed a different "finished" signal. This led to the adapter table and to
 the rule that every adapter is verified against the live site.
 
-### 10.5 Text protocol over function calling
+### 10.5 Pipes vs. background children
+A dev server started from a command (`Start-Process`, `&`) inherits the command's output handles.
+With pipes, the bridge waited for an end-of-output that never came, and on Windows even the timeout
+cleanup blocked, so a job hung forever (found in real use). Output now goes to temporary files: the
+bridge waits only for the command itself, stops the whole process tree on timeout, and long-running
+programs get their own `start`/`logs`/`stop` tools with log files.
+
+### 10.6 Text protocol over function calling
 Web chats have no function-calling API. A clearly fenced, human-readable protocol works with
 any model, survives Markdown rendering, and keeps every action visible in the transcript.
 
@@ -339,7 +347,6 @@ any model, survives Markdown rendering, and keeps every action visible in the tr
 ## 11. Limitations and roadmap
 
 - Site selectors need maintenance when chat websites change (contained to the adapters).
-- Long-running processes (dev servers) block until timeout → planned: background processes with logs.
 - No undo → planned: automatic backup of a file before it is overwritten.
 - Gemini / Qwen / Mistral / Grok adapters are untested guesses.
 - Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, history of past jobs.

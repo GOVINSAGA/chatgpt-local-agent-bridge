@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | see git log |
+| 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | see git log |
+| 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | `bbfee51` |
 | 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | `670fe5f` |
 | 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | `7465e9f` |
 | 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | `00a910e` |
@@ -33,9 +34,26 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 | 0.2–0.5 (`43911df`) | 992 | 693 | + origin-locked pairing, DNS-rebinding check, read-only mirror of itself | one click for background/manifest changes; push by hand |
 | 0.6.0 (`2981a88`) | 1074 | 693 | + secrets check before every commit | one click for background/manifest changes |
 
-All versions have the same 14 tools; the growth is in reliability, safety and automation.
+Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.8.0 - Background programs, and no more jobs that hang forever
+Found in real use: building the pet store, ChatGPT started its web server with `Start-Process python app.py`
+inside `run`. The job showed "running 0/1" for minutes, past its 120 s timeout, and the loop froze.
+**Problem.** `run_process()` read output through pipes. The started server inherited those pipe
+handles and kept them open, so the bridge waited for output that never ended; on Windows the timeout
+cleanup blocked on the same pipes. A stuck job also postponed the server's self-restart forever.
+**Change.**
+- `run_process()` writes output to temporary files, waits only for the command itself, and on timeout
+  stops the **whole process tree** (`taskkill /T` / process group). Reproduced: old code waits the full
+  timeout for a command that finishes instantly; new code returns at once.
+- New tools for long-running programs: `start` (background, own log file, returns first output),
+  `ps`, `logs`, `stop` (stops the program and its children). `ps`/`logs` are read-only.
+- Setup prompt rule 9: `run` only for commands that finish; servers and watchers via `start`.
+- Self-restart waits for running jobs at most `command_timeout + 60 s`, so a stuck job can't block updates.
+**Why it's better.** The agent can run real web projects: start the dev server, check its logs, test it,
+stop it - and no command can freeze the loop anymore.
 
 ## 0.7.1 - Fix: loop stalls when the LLM only announces a step
 Found in real use: first task in a new VS Code project ("make a pet products website"). ChatGPT replied
