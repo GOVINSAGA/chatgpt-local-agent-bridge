@@ -135,6 +135,11 @@ finished only when **all** of these hold:
 2. the extracted block text hasn't changed for 2.5 s,
 3. the number of `@@END` markers is at least the number of `@@BRIDGE` markers.
 
+**Stall recovery.** Some models reply *"First, I'll inspect the workspace…"* and stop without an
+action block, so nothing runs and the loop stalls. When a finished reply has no blocks, announces a step
+("I'll / let me / first, …"), isn't a question and isn't `TASK COMPLETE`, the panel sends one short nudge
+asking for the block (at most two in a row, never for replies that were already on the page).
+
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
 marked as seen and never executed.

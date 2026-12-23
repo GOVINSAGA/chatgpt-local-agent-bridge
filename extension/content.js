@@ -210,6 +210,7 @@
   async function runReply(r, { manual = false } = {}) {
     if (busy) return;
     busy = true;
+    nudges = 0;
     markProcessed(keyFor(r));
     setStatus("running");
     try {
@@ -255,7 +256,37 @@
     site.messages().forEach((el, i) => {
       const t = bridgeText(el);
       if (t) markProcessed(location.pathname + "|" + msgKey(el, i) + "|" + hash(t));
+      else markProcessed(nudgeKey(el, i, (el.innerText || "").trim()));
     });
+  }
+
+  // ------------------------------------------------------------------ "announced but didn't act" nudge
+  // Some models reply "First, I'll inspect the workspace..." and stop, without an action block.
+  // Then nothing runs and the loop stalls. Detect that and ask the model to send the block.
+  const NUDGE_TEXT = "[BRIDGE] Your last reply described a step but contained no @@BRIDGE block, so nothing ran. " +
+    "Send the @@BRIDGE block(s) for that step now (inside a ~~~text fence). Do not just describe what you will do.";
+  const ANNOUNCES = /\b(?:I.ll|I will|let me|I.m going to|I am going to|first,|next,|now,? I.ll|now I will|going to|starting with)/i;
+  const MAX_NUDGES = 2;
+  let nudges = 0, lastProse = "", lastProseChange = 0;
+  const nudgeKey = (el, i, prose) => "nudge|" + location.pathname + "|" + msgKey(el, i) + "|" + hash(prose);
+
+  function maybeNudge(r) {
+    const prose = (r.el.innerText || "").trim();
+    if (prose !== lastProse) { lastProse = prose; lastProseChange = Date.now(); return; }
+    if (Date.now() - lastProseChange < STABLE_MS || site.isGenerating()) return;
+    const key = nudgeKey(r.el, r.index, prose);
+    if (processed.has(key)) return;
+    markProcessed(key);
+    const finished = /TASK COMPLETE/i.test(prose) || /\?\s*$/.test(prose) || prose.length < 20 || /^READY\b/i.test(prose);
+    if (finished || !ANNOUNCES.test(prose)) { nudges = 0; return; } // a real answer / question / done
+    if (!watching || !autoSend) { setStatus("reply had no action block"); return; }
+    if (nudges >= MAX_NUDGES) {
+      log("The LLM keeps describing steps without @@BRIDGE blocks - stopped nudging. Reply to it yourself.", "bad");
+      return;
+    }
+    nudges++;
+    log(`Reply announced a step but had no @@BRIDGE block - asking the LLM to send it (${nudges}/${MAX_NUDGES}).`, "bad");
+    sendToChat(NUDGE_TEXT, true);
   }
 
   let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
@@ -303,7 +334,7 @@
     prevCount = site.messages().length;
     const r = lastReply();
     if (!r || !r.text) {
-      if (r && !site.isGenerating()) loops = 0; // reply without actions = task finished
+      if (r && !site.isGenerating()) { loops = 0; maybeNudge(r); } // no actions: finished, a question, or a stall
       return;
     }
     if (processed.has(keyFor(r))) return;

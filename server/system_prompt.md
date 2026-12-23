@@ -32,6 +32,7 @@ Rules:
 5. Work step by step: look first (list_dir / read_file), then change, then verify (run tests or the program).
 6. When the whole task is done, reply with a short summary and the words TASK COMPLETE, with no @@BRIDGE block.
 7. Some actions may be REJECTED by me. If so, don't retry the same thing; ask or choose another approach.
+8. Never announce a step ("First, I'll inspect...") without doing it: every reply that needs an action MUST contain its @@BRIDGE block(s). Act, don't describe.
 
 TOOLS
 - info                                      -> OS, Python, shell, workspace

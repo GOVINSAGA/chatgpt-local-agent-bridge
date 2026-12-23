@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | see git log |
+| 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | see git log |
+| 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | `670fe5f` |
 | 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | `7465e9f` |
 | 0.6.1 | 2026-12-09 | Fix: self-restart could interrupt a push | `00a910e` |
 | 0.6.0 | 2026-12-08 | Push mailbox: commits without a terminal | `2981a88` |
@@ -35,6 +36,18 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 All versions have the same 14 tools; the growth is in reliability, safety and automation.
 
 ---
+
+## 0.7.1 - Fix: loop stalls when the LLM only announces a step
+Found in real use: first task in a new VS Code project ("make a pet products website"). ChatGPT replied
+*"First, I'll inspect the workspace so the implementation fits"* - and stopped. No `@@BRIDGE` block,
+so nothing ran, nothing appeared in VS Code, and the loop waited forever.
+**Change.**
+- `content.js`: when a finished reply has no blocks but announces a step ("I'll / let me / first, …"),
+  isn't a question and isn't `TASK COMPLETE`, the panel automatically asks the model to send the block.
+  At most 2 nudges in a row; replies already on the page are never nudged; resets after every real job.
+- Setup prompt rule 8: never announce a step without its block - act, don't describe.
+**Why it's better.** The agent loop recovers from the most common way a chat model breaks it, without
+the user having to notice and type "continue". Verified with a mock that stalls exactly like this.
 
 ## 0.7.0 - Project workspaces: work in your VS Code projects
 **Problem.** The LLM could only work in the bridge's own `workspace/`. To use the web chat for real
