@@ -20,6 +20,7 @@ so code quality, docs and a clean commit history matter.
 - `extension/` - Chrome MV3, plain JS, no build step. `content.js` (site ADAPTERS at the top, reply
   detection, panel UI in shadow DOM, stall nudge), `background.js` (relay, auto-pairing, self-update),
   `popup.*`, `manifest.json`.
+- `tests/` - server tests (`unittest`). `helpers.py` points the server at a throwaway project and workspace.
 - `start_server.bat` - starts the server and relaunches it when it exits with code 3 (self-restart).
 - `workspace/` - the bridge's own workspace: `WORKSPACE_GUIDE.txt` + `claude-llm-bridge/` (read-only
   mirror of this repo, kept in sync by the server). Git-ignored. Don't edit the mirror by hand.
@@ -27,8 +28,8 @@ so code quality, docs and a clean commit history matter.
 
 ## Running and testing
 - Run: `start_server.bat` (or `python server\bridge_server.py`). Load `extension/` unpacked in Chrome.
-- Quick checks before every commit: `python -m py_compile server/bridge_server.py` and
-  `node --check extension/content.js` (and the other .js files).
+- Quick checks before every commit: `python -m unittest discover -s tests` (standard library,
+  temporary folders only) and `node --check extension/content.js` (and the other .js files).
 - Server behaviour is easiest to test by POSTing to `/execute` with a token from a **test** config
   (separate port, separate workspace, `"backup_sync": false, "push_requests": false, "auto_restart": false`)
   - never against the user's live server or config.

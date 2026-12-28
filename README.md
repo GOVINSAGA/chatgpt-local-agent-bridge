@@ -155,6 +155,15 @@ Write a function `def t_mytool(a, body): ... return "text result"` in `bridge_se
 add it to `TOOLS` (and to `READ_TOOLS` if it changes nothing), and describe it in
 `server/system_prompt.md` so the LLM knows it exists.
 
+## Running the tests
+
+```
+python -m unittest discover -s tests
+```
+
+Standard library only, like the server. The tests use temporary folders and a free port, so they never
+touch your config, your workspace or a running server.
+
 ## Troubleshooting
 
 - **Panel says "not reachable"** – the server window isn't running, or the port differs.
