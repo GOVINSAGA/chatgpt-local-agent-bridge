@@ -2,7 +2,7 @@
 // node run.cjs --only <text>       run the scenarios whose name contains <text>
 // node run.cjs --project <folder>  build the small sample project in <folder> and keep it
 const assert = require("assert/strict");
-const fs = require("fs"), path = require("path");
+const fs = require("fs"), os = require("os"), path = require("path");
 const { open, block, sleep, PYTHON, execFileSync } = require("./harness.cjs");
 const { source, testSource } = require("./sample_project.cjs");
 
@@ -147,6 +147,51 @@ const scenarios = {
     assert.match(await chat.answer("Some primitives lack indices, the renderer handles"), /no @@BRIDGE block/); // stopped mid-sentence
   },
 
+  async "three chats work in three projects at once"(chat) {
+    const names = ["one", "two", "three"];
+    const chats = [chat, await chat.openTab("gemini"), await chat.openTab("deepseek")];
+    await Promise.all(chats.map((c) => c.load()));
+    for (const [i, c] of chats.entries()) await c.choose(names[i]); // each choice must leave the others alone
+    const work = (n) => block("write_file", { path: `${n}.txt` }, n) + "\n" +
+      block("run_python", {}, "import os, time\ntime.sleep(1)\nprint('in', os.path.basename(os.getcwd()))");
+    const reports = await Promise.all(chats.map((c, i) => c.answer(work(names[i]), 40000)));
+    for (const [i, report] of reports.entries()) assert.match(report, new RegExp(`project=${names[i]}\\n[\\s\\S]*in ${names[i]}\\n`));
+    for (const n of names) assert.deepEqual(fs.readdirSync(chat.workspaces[n]).filter((f) => !f.startsWith(".")), [`${n}.txt`]);
+    assert.deepEqual(fs.readdirSync(chat.ws), []);
+    assert.deepEqual(await Promise.all(chats.map((c) => c.project())), names);
+  },
+
+  async "a chat keeps its project when it is refreshed or reopened"(chat) {
+    const address = "https://chatgpt.com/c/0123456789abcdef";
+    await chat.load(null, address);
+    await chat.choose("one");
+    await chat.answer(block("mkdir", { path: "a" }));
+    const other = await chat.openTab("chatgpt");
+    await other.load(); // a new chat starts with the project chosen last
+    assert.equal(await other.project(), "one");
+    await other.choose("two");
+    await chat.load(null, address);
+    assert.equal(await chat.project(), "one");
+    const reopened = await chat.openTab("chatgpt"); // the last choice was "two", this chat belongs to "one"
+    await reopened.load(null, address);
+    assert.equal(await reopened.project(), "one");
+    await other.page.evaluate((a) => history.pushState({}, "", a), address); // the same tab moves to the old chat
+    await other.until("the project of the old chat", async () => (await other.project()) === "one");
+  },
+
+  async "a chat whose project is gone does not write elsewhere"(chat) {
+    await chat.load();
+    await chat.choose("one");
+    fs.rmSync(chat.workspaces.one, { recursive: true });
+    await chat.reply(block("write_file", { path: "lost.txt" }, "x"));
+    await chat.until("the error", async () => (await chat.text("log")).includes("project 'one' is not available"));
+    await sleep(6000);
+    assert.equal(await chat.project(), "one");
+    assert.deepEqual(fs.readdirSync(chat.ws), []);
+    await chat.choose("two");
+    assert.match(await chat.answer(block("write_file", { path: "found.txt" }, "x")), /project=two/);
+  },
+
   // The scripted LLM behaves like the real one did: it sends one huge file, is cut off, then follows
   // the bridge's request and sends the file in parts, tests it and fixes a bug.
   async "a long file is rebuilt in parts, tested and fixed"(chat) {
@@ -180,6 +225,7 @@ async function run(name, options) {
   let chat;
   try {
     chat = await open({ mode: name === manual ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
+      projects: ["one", "two", "three"],
       quietSeconds: name.startsWith("DeepSeek") && [5, 5], ...options });
     await scenarios[name](chat);
     console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
@@ -206,7 +252,8 @@ async function run(name, options) {
       .filter((name) => only < 0 || name.includes(process.argv[only + 1]));
     if (!names.length) throw new Error("no scenario matches");
     results = [];
-    await Promise.all([1, 2, 3, 4, 5].map(async () => { // five browsers at a time
+    const browsers = Math.min(6, Math.max(2, os.cpus().length - 2)); // side by side: the tests mostly wait
+    await Promise.all(Array.from({ length: browsers }, async () => {
       while (names.length) results.push(await run(names.shift()));
     }));
   }

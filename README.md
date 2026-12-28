@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.9.3** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.10.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -84,6 +84,12 @@ change live in the editor and in Source Control.
 2. Start a **new chat** and click **Insert setup prompt** - the prompt now describes *that* project
    (folder tree, "follow the existing structure and tooling").
 3. Give it a task. Relative paths and `run` commands work inside the project.
+
+**Several chats at once.** Every chat has its own project: choosing one in the **Project** dropdown changes only
+that chat, and a chat gets its project back after a refresh or when you reopen it. So ChatGPT, Gemini and
+DeepSeek can work side by side in three projects with one server. A new chat starts with the project you chose
+last - check the dropdown before the first task. *Mode* and *Sandbox* apply to all chats. Two chats in the same
+project can overwrite each other's files.
 
 Switch between projects with the **Project** dropdown; `bridge` is the bridge's own workspace (backup +
 guide). Projects are stored in `"workspaces"` in `server/config.json`. For safety the server refuses a

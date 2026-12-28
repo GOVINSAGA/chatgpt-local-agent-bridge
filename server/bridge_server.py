@@ -28,11 +28,12 @@ import stat
 import textwrap
 import tempfile
 import signal
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -125,7 +126,25 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 
+# The project of the current thread. Every chat has its own project: the extension names it in each
+# request, and a job keeps the one it was started with. Without a name, CFG["workspace"] is used.
+ACTIVE = threading.local()
+
+
+@contextmanager
+def use_project(path: Path | None, name: str = ""):
+    old = getattr(ACTIVE, "project", None)
+    ACTIVE.project = (path, name) if path else None
+    try:
+        yield
+    finally:
+        ACTIVE.project = old
+
+
 def workspace() -> Path:
+    active = getattr(ACTIVE, "project", None)
+    if active:
+        return active[0]
     ws = Path(os.path.expanduser(CFG["workspace"])).resolve()
     ws.mkdir(parents=True, exist_ok=True)
     return ws
@@ -347,7 +366,12 @@ def run_process(argv: list[str], cwd: Path, timeout: int) -> str:
 
 # --------------------------------------------------------------------------- background processes
 
-BACKGROUND: dict[str, dict] = {}  # name -> {"proc", "cmd", "cwd", "log", "started"}
+BACKGROUND: dict[str, dict] = {}  # workspace -> name -> {"proc", "cmd", "cwd", "log", "started"}
+
+
+def programs() -> dict[str, dict]:
+    """Background programs of the current project, so two chats can both have a "web"."""
+    return BACKGROUND.setdefault(str(workspace()), {})
 
 
 def _log_dir() -> Path:
@@ -363,7 +387,7 @@ def t_start(a, body):
         raise ToolError("no command given (put it after the --- line)")
     check_blocked(cmd)
     name = re.sub(r"[^\w.-]+", "-", a.get("name") or cmd.split()[0]).strip("-")[:40] or "proc"
-    old = BACKGROUND.get(name)
+    old = programs().get(name)
     if old and old["proc"].poll() is None:
         raise ToolError(f"'{name}' is already running (pid {old['proc'].pid}). Use stop first, or another name.")
     cwd = resolve_path(a.get("cwd") or ".", must_exist=True)
@@ -374,7 +398,7 @@ def t_start(a, body):
     proc = subprocess.Popen(shell_argv(cmd, shell), cwd=str(cwd), stdin=subprocess.DEVNULL,
                             stdout=lf, stderr=subprocess.STDOUT, env=env, **_spawn_kwargs())
     lf.close()
-    BACKGROUND[name] = {"proc": proc, "cmd": cmd, "cwd": str(cwd), "log": log, "started": time.time()}
+    programs()[name] = {"proc": proc, "cmd": cmd, "cwd": str(cwd), "log": log, "started": time.time()}
     wait = min(float(a.get("wait", 3) or 3), 20)
     time.sleep(wait)  # let it start, so early errors show up now
     state = "running" if proc.poll() is None else f"EXITED with code {proc.returncode}"
@@ -394,7 +418,7 @@ def t_stop(a, body):
     name = (a.get("name") or body.strip())
     if not name:
         raise ToolError("missing 'name' (see the ps tool)")
-    bp = BACKGROUND.get(name)
+    bp = programs().get(name)
     if not bp:
         raise ToolError(f"no background process named '{name}'")
     if bp["proc"].poll() is None:
@@ -407,10 +431,10 @@ def t_stop(a, body):
 
 
 def t_ps(a, body):
-    if not BACKGROUND:
+    if not programs():
         return "no background processes (start one with the start tool)"
     rows = []
-    for name, bp in BACKGROUND.items():
+    for name, bp in programs().items():
         rc = bp["proc"].poll()
         state = "running" if rc is None else f"exited ({rc})"
         rows.append(f"{name}: pid {bp['proc'].pid}, {state}, {int(time.time() - bp['started'])}s, cmd: {bp['cmd'][:80]}")
@@ -419,7 +443,7 @@ def t_ps(a, body):
 
 def t_logs(a, body):
     name = (a.get("name") or body.strip())
-    bp = BACKGROUND.get(name)
+    bp = programs().get(name)
     if not bp:
         raise ToolError(f"no background process named '{name}'")
     lines = int(a.get("lines", 60) or 60)
@@ -925,8 +949,8 @@ def undo_info() -> dict:
 
 def undo_job(undo_id: str) -> dict:
     """Undo the newest job. undo_id must be the one undo_info() showed to the user."""
-    if any(j.status == "running" for j in list(JOBS.values())):
-        raise ToolError("a job is still running - wait for it (or reject its actions) before you undo")
+    if any(j.status == "running" and j.workspace == workspace() for j in list(JOBS.values())):
+        raise ToolError("a job is still running in this project - wait for it (or reject its actions) before you undo")
     with FILE_LOCK:
         last = last_undo()
         if not last or last[0].name != undo_id:
@@ -1047,6 +1071,7 @@ class Job:
         self.event = threading.Event()
         self.created = time.time()
         self.report = ""
+        self.workspace, self.project = workspace(), current_workspace_name()
         self.undo = UndoLog(self.id)
 
     def public(self) -> dict:
@@ -1087,6 +1112,12 @@ class Job:
         return approved, ("" if approved else "rejected by user" + (f": {self.note}" if self.note else ""))
 
     def run(self):
+        with use_project(self.workspace, self.project):
+            self.run_actions()
+            self.report = build_report(self)
+        self.status = "done"
+
+    def run_actions(self):
         for i, a in enumerate(self.actions):
             entry = {"index": i, "tool": a["tool"], "summary": describe(a), "ok": False, "output": ""}
             fn = TOOLS.get(a["tool"])
@@ -1109,13 +1140,11 @@ class Job:
             except Exception as e:  # noqa: BLE001
                 entry["output"] = f"{type(e).__name__}: {e}"
             self.results.append(entry)
-            print(f"[bridge] {'OK  ' if entry['ok'] else 'FAIL'} {entry['summary']}")
-        self.report = build_report(self)
-        self.status = "done"
+            print(f"[bridge] {'OK  ' if entry['ok'] else 'FAIL'} [{self.project}] {entry['summary']}")
 
 
 def build_report(job: Job) -> str:
-    lines = [f"[BRIDGE RESULTS] {len(job.results)} action(s), mode={CFG['mode']}"]
+    lines = [f"[BRIDGE RESULTS] {len(job.results)} action(s), mode={CFG['mode']}, project={job.project or job.workspace}"]
     undone = UNDO_NOTICES.pop(job.undo.data["workspace"], None)
     if undone:
         more = f" and {len(undone) - 20} more" if len(undone) > 20 else ""
@@ -1455,16 +1484,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "version": VERSION})
         if not self._authed():
             return
-        if url.path == "/config":
+        query = parse_qs(url.query)
+        self._in_project(query.get("project", [""])[0], self._get, url.path, query)
+
+    def _in_project(self, name: str, handle, *args):
+        """Answer a request inside the project of the chat it came from. An unknown project is an
+        error - falling back to another one would let a chat write into the wrong folder."""
+        try:
+            path = project_path(name) if name else None
+        except ToolError as e:
+            return self._send(409, {"error": f"project '{name}' is not available: {e}"})
+        with use_project(path, name):
+            handle(*args)
+
+    def _get(self, path: str, query: dict):
+        if path == "/config":
             return self._send(200, public_config())
-        if url.path == "/ext-version":
+        if path == "/ext-version":
             return self._send(200, extension_version())
-        if url.path == "/prompt":
+        if path == "/prompt":
             return self._send(200, {"prompt": system_prompt()})
-        if url.path == "/undo":
+        if path == "/undo":
             return self._send(200, undo_info())
-        if url.path == "/job":
-            jid = parse_qs(url.query).get("id", [""])[0]
+        if path == "/job":
+            jid = query.get("id", [""])[0]
             job = JOBS.get(jid)
             return self._send(200, job.public()) if job else self._send(404, {"error": "no such job"})
         self._send(404, {"error": "not found"})
@@ -1481,11 +1524,15 @@ class Handler(BaseHTTPRequestHandler):
             data = self._json()
         except (ValueError, json.JSONDecodeError) as e:
             return self._send(400, {"error": f"bad json: {e}"})
+        # choosing another project must work even when the current one is gone
+        choosing = any(data.get(k) for k in ("workspace_name", "workspace", "add_workspace", "remove_workspace"))
+        self._in_project("" if choosing else str(data.get("project") or ""), self._post, url.path, data)
 
-        if url.path == "/parse":
+    def _post(self, path: str, data: dict):
+        if path == "/parse":
             return self._send(200, {"actions": parse_blocks(data.get("text", ""))})
 
-        if url.path == "/execute":
+        if path == "/execute":
             actions = data.get("actions") or parse_blocks(data.get("text", ""))
             if not actions:
                 return self._send(200, {"job_id": None, "count": 0})
@@ -1493,16 +1540,16 @@ class Handler(BaseHTTPRequestHandler):
             job = Job(actions)
             JOBS[job.id] = job
             threading.Thread(target=job.run, daemon=True).start()
-            print(f"[bridge] job {job.id}: {len(actions)} action(s), mode={CFG['mode']}")
+            print(f"[bridge] job {job.id}: {len(actions)} action(s), mode={CFG['mode']}, project={job.project or job.workspace}")
             return self._send(200, {"job_id": job.id, "count": len(actions)})
 
-        if url.path == "/undo":
+        if path == "/undo":
             try:
                 return self._send(200, undo_job(str(data.get("id", ""))))
             except ToolError as e:
                 return self._send(409, {"error": str(e)})
 
-        if url.path == "/approve":
+        if path == "/approve":
             job = JOBS.get(data.get("job_id", ""))
             if not job:
                 return self._send(404, {"error": "no such job"})
@@ -1513,7 +1560,7 @@ class Handler(BaseHTTPRequestHandler):
             job.event.set()
             return self._send(200, {"ok": True})
 
-        if url.path == "/config":
+        if path == "/config":
             with CFG_LOCK:
                 if data.get("mode") in ("auto", "manual"):
                     CFG["mode"] = data["mode"]
@@ -1526,8 +1573,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ToolError as e:
                     return self._send(400, {"error": str(e)})
                 save_config(CFG)
-            print(f"[bridge] config: mode={CFG['mode']} sandbox={CFG['sandbox']} workspace={CFG['workspace']}")
-            return self._send(200, public_config())
+                result = public_config()  # inside the lock: another chat may choose its project right now
+            print(f"[bridge] config: mode={CFG['mode']} sandbox={CFG['sandbox']} workspace={result['workspace']}")
+            return self._send(200, result)
 
         self._send(404, {"error": "not found"})
 
@@ -1558,7 +1606,18 @@ def validate_workspace(path: str) -> Path:
     return p
 
 
+def project_path(name: str) -> Path:
+    if name == "bridge":
+        return BRIDGE_WORKSPACE.resolve()
+    if name not in CFG.get("workspaces", {}):
+        raise ToolError("unknown project")
+    return validate_workspace(CFG["workspaces"][name])
+
+
 def current_workspace_name() -> str:
+    active = getattr(ACTIVE, "project", None)
+    if active and active[1]:
+        return active[1]
     cur = workspace()
     for name, path in CFG.get("workspaces", {}).items():
         try:

@@ -4,15 +4,18 @@
 
 const DEFAULTS = { serverUrl: "http://127.0.0.1:8765", token: "" };
 
+// Every request names the project of the chat it comes from (payload.project).
+const inProject = (path, p) => path + (p.project ? "?project=" + encodeURIComponent(p.project) : "");
+
 const ROUTES = {
   health:    (p) => ["GET",  "/health"],
-  getConfig: (p) => ["GET",  "/config"],
+  getConfig: (p) => ["GET",  inProject("/config", p)],
   setConfig: (p) => ["POST", "/config", p],
-  prompt:    (p) => ["GET",  "/prompt"],
+  prompt:    (p) => ["GET",  inProject("/prompt", p)],
   execute:   (p) => ["POST", "/execute", p],
   job:       (p) => ["GET",  "/job?id=" + encodeURIComponent(p.id)],
   approve:   (p) => ["POST", "/approve", p],
-  undoInfo:  (p) => ["GET",  "/undo"],
+  undoInfo:  (p) => ["GET",  inProject("/undo", p)],
   undo:      (p) => ["POST", "/undo", p],
 };
 

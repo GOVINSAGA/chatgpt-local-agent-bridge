@@ -196,6 +196,7 @@ on any machine with Python 3.9+, no `pip install`.
 | Paths & safety | `resolve_path()` (sandbox + read-only check), `protected_paths()`, `check_blocked()` |
 | Execution | `t_*` tool functions, `run_process()` (output to temp files, timeout kills the whole process tree, UTF-8, trimming), `t_start()` background processes with log files, `pick_shell()` |
 | Undo | `touched_paths()`, `class UndoLog` (records each file tool), `undo_info()`, `undo_job()`, `restore()` |
+| Projects | `use_project()`, `workspace()`, `project_path()` - the project of the current thread |
 | Jobs | `class Job` - runs actions in a thread, pauses on `threading.Event` for approvals |
 | Reporting | `build_report()` - the text pasted back into the chat |
 | HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/undo`, `/ext-version` |
@@ -293,6 +294,10 @@ are separate, so an experiment can't take down the tool that runs it.
 The active workspace can be switched to any project folder from the panel (`"workspaces"` in
 `config.json`, `apply_workspace_change()` / `validate_workspace()`):
 
+- **Every chat has its own project.** The extension sends the project's name with each request, and the server
+  answers inside `use_project()`, a thread-local override of `workspace()`. A `Job` runs in its own thread and
+  keeps the project it was created with. Requests without a name use the last selected project
+  (`CFG["workspace"]`), which is also what a new chat starts with. An unknown name is refused, never replaced.
 - The bridge's own workspace (`BRIDGE_WORKSPACE`) is fixed: the backup mirror and the guide always
   live there and stay read-only, so switching projects never copies bridge files into a project.
 - `validate_workspace()` refuses a drive root, the home folder, and any folder that is or contains the

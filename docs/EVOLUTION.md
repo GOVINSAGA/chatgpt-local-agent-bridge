@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | see git log |
+| 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | see git log |
+| 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | `23ab82c` |
 | 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | `3512e73` |
 | 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | `90a08e1` |
 | 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | `2fc33bb` |
@@ -42,6 +43,21 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.10.0 - Every chat has its own project
+Found in real use: ChatGPT, Gemini and DeepSeek ran at the same time. Choosing a project in one tab moved all
+of them, so DeepSeek worked in Gemini's folder while its panel still showed the old project.
+**Problem.** The active project was one global setting of the server, read again for every action.
+**Change.**
+- The extension names the chat's project in every request; the server runs the request in it
+  (`use_project()`, per thread). A job keeps the project it was started with, whatever is chosen meanwhile.
+- The panel remembers the project per tab and per conversation address.
+- An unknown or deleted project is an error. Falling back to another one could write into the wrong folder.
+- Undo and background programs belong to a project too: a job in one doesn't block undo in another, and two
+  projects can both run a program called `web`. Reports name the project.
+- The panel follows Mode, Sandbox and new projects set in other tabs.
+**Why it's better.** One server drives several chats in different projects at once. Tested with three jobs that
+can only finish if they really run in parallel, and with three chat pages in one browser.
 
 ## 0.9.3 - The loop continues by itself after an outage
 Found in real use: DeepSeek reported "Server is temporarily unavailable" and stopped while still thinking.

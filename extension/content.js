@@ -103,11 +103,40 @@
     sessionStorage.setItem("llmBridge.processed", JSON.stringify([...processed].slice(-300)));
   };
 
+  // ------------------------------------------------------------------ the project of this chat
+  // Every chat has its own project. The tab keeps it in sessionStorage (survives a refresh); a chat that
+  // has used the bridge is also remembered by its address, so it gets its project back when reopened.
+  const CHAT_ADDRESS = /[\w-]{12,}/; // has an id - unlike the start page, which every new chat shares
+  const tabProject = () => { try { return JSON.parse(sessionStorage.getItem("llmBridge.project")) || {}; } catch { return {}; } };
+  const projectFor = (path) => {
+    const tab = tabProject();
+    return (tab.path === path && tab.name) || store.get("projects", {})[path] || tab.name || "";
+  };
+  let projectPath = location.pathname;
+  let project = projectFor(projectPath); // "" until the server tells its default
+  function setProject(name) {
+    project = name || "";
+    try { sessionStorage.setItem("llmBridge.project", JSON.stringify({ path: projectPath, name: project })); } catch {}
+  }
+  function rememberProject() {
+    if (!project || !CHAT_ADDRESS.test(projectPath)) return;
+    const { [projectPath]: _, ...others } = store.get("projects", {});
+    store.set("projects", Object.fromEntries([...Object.entries(others), [projectPath, project]].slice(-300)));
+  }
+  // The address changed: another chat was opened, or a new chat got its address.
+  function followChat() {
+    if (location.pathname === projectPath) return;
+    const before = project;
+    projectPath = location.pathname;
+    setProject(projectFor(projectPath));
+    if (project !== before) refreshServer();
+  }
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const bg = (type, payload) =>
     new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ type, payload }, (r) =>
+        chrome.runtime.sendMessage({ type, payload: { project, ...payload } }, (r) =>
           resolve(r || { error: chrome.runtime.lastError?.message || "no response" }));
       } catch (e) {
         resolve({ error: "extension was reloaded - refresh this page" });
@@ -231,6 +260,8 @@
   // ------------------------------------------------------------------ running a job
   async function runReply(r, { manual = false } = {}) {
     if (busy) return;
+    followChat();
+    rememberProject();
     busy = true;
     nudges = cutOffs = revivals = 0;
     awaiting = null;
@@ -406,8 +437,10 @@
       return;
     }
     if (busy) return;
+    followChat();
     // every ~5 s: ask whether the extension files changed (it then reloads itself)
     if (++ticks % 6 === 0) {
+      syncServer();
       bg("checkUpdate").then((r) => {
         if (!r || !r.needsReload) return;
         const msg = `${r.needsReload.join(", ")} changed - click the reload icon of LLM Web Bridge on chrome://extensions (this tab re-attaches by itself)`;
@@ -597,8 +630,12 @@
     const r = await bg("setConfig", { sandbox: e.target.checked });
     if (r.error) log(r.error, "bad"); else log("Sandbox " + (r.sandbox ? "ON (workspace only)" : "OFF (whole PC)"), r.sandbox ? "ok" : "bad");
   };
+  let shownWorkspaces = "";
   function renderWorkspaces(c) {
     const sel = $("ws");
+    const state = JSON.stringify([c.workspaces, c.workspace_name, c.workspace]);
+    if (state === shownWorkspaces) return; // don't disturb an open list
+    shownWorkspaces = state;
     sel.innerHTML = "";
     const entries = Object.entries(c.workspaces || {});
     if (!c.workspace_name) entries.push(["(custom)", c.workspace]);
@@ -611,13 +648,16 @@
     sel.title = c.workspace;
   }
   function workspaceChanged(c) {
+    followChat();
+    setProject(c.workspace_name);
+    rememberProject();
     renderWorkspaces(c);
-    log(`Workspace: ${c.workspace_name || "(custom)"} -> ${c.workspace}. Start a NEW chat and click "Insert setup prompt" so the LLM sees this project.`, "ok");
+    log(`Project of this chat: ${c.workspace_name || "(custom)"} -> ${c.workspace}. Other chats keep theirs. Start a NEW chat and click "Insert setup prompt" so the LLM sees this project.`, "ok");
   }
   $("ws").onchange = async (e) => {
     if (e.target.value === "(custom)") return;
     const r = await bg("setConfig", { workspace_name: e.target.value });
-    if (r.error) { log(r.error, "bad"); refreshServer(); } else workspaceChanged(r);
+    if (r.error) { log(r.error, "bad"); shownWorkspaces = ""; refreshServer(); } else workspaceChanged(r);
   };
   $("wsAddToggle").onclick = () => {
     const row = $("wsAddRow");
@@ -633,6 +673,8 @@
     workspaceChanged(r);
   };
   $("setup").onclick = async () => {
+    followChat();
+    if (!(await syncServer())) return log("Setup prompt not inserted - see the message below.", "bad");
     const r = await bg("prompt");
     if (r.error) return log(r.error, "bad");
     await sendToChat(r.prompt, false);
@@ -677,13 +719,39 @@
     if (!r.restored.length && !r.skipped.length && !r.failed.length) log("Nothing had to be restored. Click Undo again for the job before it.");
   };
 
-  async function refreshServer() {
-    const c = await bg("getConfig");
-    if (c.error) { setStatus("error"); log(c.error + "  (set the token in the extension popup)", "bad"); return; }
+  // Show the server's settings (another chat may have changed them) and the project of this chat.
+  // Returns the settings, or null when this chat can't work in its project.
+  let lastProblem = "";
+  async function syncServer() {
+    const asked = project;
+    let c = await bg("getConfig");
+    if (asked !== project) return null; // the chat changed meanwhile
+    let problem = c.error || "";
+    if (/^project '/.test(problem)) { // never fall back silently: list the others and let the user choose
+      c = await bg("getConfig", { project: "" });
+      if (c.error) problem = c.error;
+      else renderWorkspaces({ ...c, workspaces: { ...c.workspaces, [asked]: "not available" }, workspace_name: asked });
+      problem += " Choose another project for this chat.";
+    } else if (!problem && asked && c.workspace_name !== asked) {
+      problem = "Projects per chat need the updated extension - click the reload icon of LLM Web Bridge on chrome://extensions once.";
+    }
+    if (problem) {
+      if (problem !== lastProblem) { setStatus("error"); log(problem, "bad"); }
+      lastProblem = problem;
+      return null;
+    }
+    if (lastProblem) { lastProblem = ""; syncControls(); }
+    if (!asked && c.workspace_name) setProject(c.workspace_name); // a new chat starts with the last selected project
     $("mode").value = c.mode;
     $("sandbox").checked = c.sandbox;
     renderWorkspaces(c);
-    log(`Connected. mode=${c.mode}, sandbox=${c.sandbox}, shell=${c.shell}, project=${c.workspace_name || c.workspace}`, "ok");
+    return c;
+  }
+
+  async function refreshServer() {
+    lastProblem = "";
+    const c = await syncServer();
+    if (c) log(`Connected. mode=${c.mode}, sandbox=${c.sandbox}, shell=${c.shell}, project=${c.workspace_name || c.workspace}`, "ok");
   }
 
   // ------------------------------------------------------------------ start

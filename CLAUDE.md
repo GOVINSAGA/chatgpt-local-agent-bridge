@@ -61,6 +61,8 @@ workaround for a chat session without git access).
 - Models write `content: |` instead of `---`; the parser accepts it. Empty writes are refused, never "OK".
 - Models sometimes announce a step without a block -> the panel nudges (max 2). No reply at all (outage)
   -> it asks to continue after `QUIET_S`. Never send or overwrite text the user is typing.
+- Several chats run at once: never read `CFG["workspace"]` directly, use `workspace()` (per-thread project). Every
+  request from `content.js` carries `project`; an unknown project is an error, never a fallback.
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension

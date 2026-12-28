@@ -122,8 +122,7 @@ const block = (tool, args = {}, body) =>
   ["@@BRIDGE", `tool: ${tool}`, ...Object.entries(args).map(([k, v]) => `${k}: ${v}`),
     ...(body === undefined ? [] : ["---", body]), "@@END"].join("\n");
 
-async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds } = {}) {
-  const { url, html } = SITES[site];
+async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, projects = [] } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
   const ws = workspace || path.join(tmp, "app");
   let browser, server;
@@ -139,10 +138,11 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds }
   try {
     fs.mkdirSync(ws, { recursive: true });
     // copies, so the user's config.json, token and undo history are never touched
-    fs.mkdirSync(path.join(tmp, "server"));
+    const bridge = path.join(tmp, "bridge", "server"); // apart from the projects: the server refuses its own folder
+    fs.mkdirSync(bridge, { recursive: true });
     for (const f of ["bridge_server.py", "system_prompt.md"])
-      fs.copyFileSync(path.join(REPO, "server", f), path.join(tmp, "server", f));
-    const ext = path.join(tmp, "extension");
+      fs.copyFileSync(path.join(REPO, "server", f), path.join(bridge, f));
+    const ext = path.join(tmp, "bridge", "extension");
     fs.cpSync(path.join(REPO, "extension"), ext, { recursive: true });
     if (quietSeconds) { // don't make the tests wait as long as a real outage
       const file = path.join(ext, "content.js"), code = fs.readFileSync(file, "utf8");
@@ -150,10 +150,12 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds }
       if (quick === code) throw new Error("QUIET_S not found in content.js");
       fs.writeFileSync(file, quick);
     }
+    const workspaces = { app: ws };
+    for (const name of projects) fs.mkdirSync(workspaces[name] = path.join(tmp, name));
     const port = await freePort();
-    fs.writeFileSync(path.join(tmp, "server", "config.json"), JSON.stringify({
-      port, mode, workspace: ws, workspaces: { app: ws }, backup_sync: false, push_requests: false, auto_restart: false }));
-    server = spawn(PYTHON, [path.join(tmp, "server", "bridge_server.py")], { stdio: "ignore" });
+    fs.writeFileSync(path.join(bridge, "config.json"), JSON.stringify({
+      port, mode, workspace: ws, workspaces, backup_sync: false, push_requests: false, auto_restart: false }));
+    server = spawn(PYTHON, [path.join(bridge, "bridge_server.py")], { stdio: "ignore" });
     server.on("error", () => {});
 
     browser = await puppeteer.launch({
@@ -164,49 +166,63 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds }
     const target = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 20000 });
     const worker = await target.worker();
     await worker.evaluate((url) => chrome.storage.local.set({ serverUrl: url, token: "" }), `http://127.0.0.1:${port}`);
-    const page = await browser.newPage();
-    await page.setViewport({ width: 900, height: 700 });
-    await page.setRequestInterception(true);
-    page.on("request", (r) => r.url().startsWith(new URL(url).origin)
-      ? r.respond({ contentType: "text/html", body: html }) : r.continue());
+    // one tab with a chat site; every tab uses the same server
+    const openTab = async (site) => {
+      const { url, html } = SITES[site];
+      const page = await browser.newPage();
+      await page.setViewport({ width: 900, height: 700 });
+      await page.setRequestInterception(true);
+      page.on("request", (r) => r.url().startsWith(new URL(url).origin)
+        ? r.respond({ contentType: "text/html", body: html }) : r.continue());
 
-    const inPanel = (id, action) => page.evaluate((id, action) => {
-      const el = document.querySelector("[data-llm-bridge-panel]")?.shadowRoot.getElementById(id);
-      return !el ? "" : action === "click" ? el.click() : el.innerText;
-    }, id, action);
-    const until = async (what, condition, timeout = 20000) => {
-      for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
-        const value = await condition();
-        if (value) return value;
-      }
-      throw new Error(`timed out: ${what}\npanel log:\n${await inPanel("log")}`);
+      const inPanel = (id, action) => page.evaluate((id, action) => {
+        const el = document.querySelector("[data-llm-bridge-panel]")?.shadowRoot.getElementById(id);
+        return !el ? "" : action === "click" ? el.click() : el.innerText;
+      }, id, action);
+      const until = async (what, condition, timeout = 20000) => {
+        for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
+          const value = await condition();
+          if (value) return value;
+        }
+        throw new Error(`timed out: ${what}\npanel log:\n${await inPanel("log")}`);
+      };
+      const chat = {
+        ws, ext, page, until, close, openTab, workspaces,
+        file: (name) => path.join(ws, name),
+        read: (name) => fs.readFileSync(path.join(ws, name), "utf8"),
+        exists: (name) => fs.existsSync(path.join(ws, name)),
+        click: (id) => inPanel(id, "click"),
+        text: (id) => inPanel(id),
+        project: () => page.evaluate(() => document.querySelector("[data-llm-bridge-panel]").shadowRoot.getElementById("ws").value),
+        async choose(name) {
+          await page.evaluate((name) => {
+            const ws = document.querySelector("[data-llm-bridge-panel]").shadowRoot.getElementById("ws");
+            ws.value = name;
+            ws.dispatchEvent(new Event("change"));
+          }, name);
+          await until(`project ${name}`, async () => (await inPanel("log")).includes(`Project of this chat: ${name} `));
+        },
+        sent: () => page.evaluate(() => window.sent),
+        reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
+        finish: () => page.evaluate(() => window.finishReply()),
+        // add a reply and wait for the message the bridge sends back
+        async answer(text, timeout) {
+          const before = (await chat.sent()).length;
+          await chat.reply(text);
+          return until("an answer from the bridge", async () => (await chat.sent())[before], timeout);
+        },
+        async load(oldReply, address = url) {
+          await until("the server", () => new Promise((r) =>
+            net.connect(port, "127.0.0.1").on("connect", function () { this.end(); r(true); }).on("error", () => r(false))));
+          await page.goto(address);
+          if (oldReply) await chat.reply(oldReply);
+          await until("the panel to connect", async () => (await inPanel("log")).includes("Connected."));
+          await sleep(3000); // the panel marks old replies as seen 2.5 s after it starts
+        },
+      };
+      return chat;
     };
-    const chat = {
-      ws, ext, page, until, close,
-      file: (name) => path.join(ws, name),
-      read: (name) => fs.readFileSync(path.join(ws, name), "utf8"),
-      exists: (name) => fs.existsSync(path.join(ws, name)),
-      click: (id) => inPanel(id, "click"),
-      text: (id) => inPanel(id),
-      sent: () => page.evaluate(() => window.sent),
-      reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
-      finish: () => page.evaluate(() => window.finishReply()),
-      // add a reply and wait for the message the bridge sends back
-      async answer(text, timeout) {
-        const before = (await chat.sent()).length;
-        await chat.reply(text);
-        return until("an answer from the bridge", async () => (await chat.sent())[before], timeout);
-      },
-      async load(oldReply) {
-        await until("the server", () => new Promise((r) =>
-          net.connect(port, "127.0.0.1").on("connect", function () { this.end(); r(true); }).on("error", () => r(false))));
-        await page.goto(url);
-        if (oldReply) await chat.reply(oldReply);
-        await until("the panel to connect", async () => (await inPanel("log")).includes("Connected."));
-        await sleep(3000); // the panel marks old replies as seen 2.5 s after it starts
-      },
-    };
-    return chat;
+    return await openTab(site);
   } catch (e) {
     await close();
     throw e;
