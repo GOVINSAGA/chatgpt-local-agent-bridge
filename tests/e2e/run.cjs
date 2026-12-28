@@ -1,4 +1,5 @@
 // node run.cjs                     run every scenario, side by side
+// node run.cjs --only <text>       run the scenarios whose name contains <text>
 // node run.cjs --project <folder>  build the small sample project in <folder> and keep it
 const assert = require("assert/strict");
 const fs = require("fs"), path = require("path");
@@ -63,6 +64,51 @@ const scenarios = {
     assert.match(await chat.answer(block("mkdir", { path: "ok" })), /BRIDGE RESULTS/);
   },
 
+  async "Gemini: results are typed once and sent"(chat) {
+    await chat.load();
+    await chat.reply(block("write_file", { path: "slow.txt" }, "x"), { finished: false });
+    await sleep(5000); // complete block, but Gemini is still writing
+    assert.equal(chat.exists("slow.txt"), false);
+    await chat.finish();
+    const report = await chat.until("the results to be sent", async () => (await chat.sent())[0]);
+    assert.equal(report.match(/\[BRIDGE RESULTS\]/g).length, 1);
+    assert.match(await chat.answer(block("write_file", { path: "b.txt" }, "x")), /b\.txt/);
+    assert.equal((await chat.sent()).length, 2);
+  },
+
+  async "opening an old chat never runs its last reply"(chat) {
+    await chat.load();
+    await chat.page.evaluate((text) => { // from the empty start page, like a click in the chat list
+      history.pushState({}, "", "/c/old");
+      setTimeout(() => { addReply("READY", true); addReply(text, true); }, 1500);
+    }, block("write_file", { path: "old.txt" }, "x"));
+    await sleep(9000);
+    assert.equal(chat.exists("old.txt"), false);
+    assert.match(await chat.answer(block("write_file", { path: "new.txt" }, "x")), /new\.txt/);
+  },
+
+  async "the first reply of a new chat runs"(chat) {
+    await chat.load();
+    await chat.page.evaluate(() => history.pushState({}, "", "/c/new")); // the site gives the new chat its address
+    await sleep(1500);
+    assert.match(await chat.answer(block("write_file", { path: "new.txt" }, "x")), /new\.txt/);
+  },
+
+  async "an updated content.js reaches open and refreshed pages"(chat) {
+    await chat.load();
+    await sleep(6000); // the extension notes the current files on its first check
+    const script = `${chat.ext}/content.js`;
+    fs.writeFileSync(script, fs.readFileSync(script, "utf8").replace("<b>LLM Bridge", "<b>UPDATED"));
+    const updated = async () => (await chat.text("hdr")).includes("UPDATED");
+    await chat.until("the update in the open page", updated);
+    await chat.page.reload();
+    await chat.until("the update after a refresh", updated);
+    assert.equal(await chat.page.evaluate(() => document.querySelectorAll("[data-llm-bridge-panel]").length), 1);
+    await sleep(4000);
+    assert.match(await chat.answer(block("mkdir", { path: "once" })), /1 action/);
+    assert.equal((await chat.sent()).length, 1);
+  },
+
   // The scripted LLM behaves like the real one did: it sends one huge file, is cut off, then follows
   // the bridge's request and sends the file in parts, tests it and fixes a bug.
   async "a long file is rebuilt in parts, tested and fixed"(chat) {
@@ -95,7 +141,7 @@ async function run(name, options) {
   const started = Date.now();
   let chat;
   try {
-    chat = await open({ mode: name === manual ? "manual" : "auto", ...options });
+    chat = await open({ mode: name === manual ? "manual" : "auto", site: name.startsWith("Gemini") ? "gemini" : "chatgpt", ...options });
     await scenarios[name](chat);
     console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
     return true;
@@ -116,7 +162,14 @@ async function run(name, options) {
     if (fs.existsSync(workspace) && fs.readdirSync(workspace).length) throw new Error(`folder is not empty: ${workspace}`);
     results = [await run(sample, { workspace })];
   } else {
-    results = await Promise.all(Object.keys(scenarios).map((name) => run(name)));
+    const only = process.argv.indexOf("--only");
+    const names = Object.keys(scenarios).reverse() // the longest first
+      .filter((name) => only < 0 || name.includes(process.argv[only + 1]));
+    if (!names.length) throw new Error("no scenario matches");
+    results = [];
+    await Promise.all([1, 2, 3, 4, 5].map(async () => { // five browsers at a time
+      while (names.length) results.push(await run(names.shift()));
+    }));
   }
   process.exit(results.every(Boolean) ? 0 : 1);
 })().catch((e) => { console.error(e.message); process.exit(1); });

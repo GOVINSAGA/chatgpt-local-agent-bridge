@@ -8,13 +8,65 @@ const REPO = path.resolve(__dirname, "..", "..");
 const PYTHON = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const PAGE = `<html><body><div id="m"></div><form onsubmit="return false">
+// Mock chat pages with the parts of the real ones that the extension depends on. Each defines
+// addReply(text, finished), finishReply() and sent (the messages the bridge sent).
+const SITES = {
+  chatgpt: {
+    url: "https://chatgpt.com/",
+    html: `<html><body><div id="m"></div><form onsubmit="return false">
 <textarea id="prompt-textarea" style="width:420px;height:200px"></textarea><button aria-label="Send">Send</button></form>
 <script>window.sent = [];
 document.querySelector("button").onclick = () => {
   const t = document.querySelector("textarea");
   if (t.value) { sent.push(t.value); t.value = ""; }
-};</script></body></html>`;
+};
+window.addReply = (text, finished) => {
+  const d = document.createElement("div"), pre = document.createElement("pre");
+  d.setAttribute("data-chatgpt-assistant-response", "");
+  pre.textContent = text;
+  d.append(pre);
+  document.getElementById("m").append(d);
+  if (finished) finishReply();
+};
+window.finishReply = () => document.getElementById("m").lastChild.setAttribute("data-final-response", "");
+</script></body></html>`,
+  },
+  // As seen on gemini.google.com, Dec 2026: a Quill editor that takes a paste a moment later, a hidden
+  // editable "clipboard" box next to it, no form, and a Send button that exists only when there is text.
+  gemini: {
+    url: "https://gemini.google.com/app",
+    html: `<html><body><div id="m"></div><rich-textarea>
+<div class="ql-editor" contenteditable="true" style="width:420px;min-height:40px"></div>
+<div class="ql-clipboard" contenteditable="true" tabindex="-1" style="position:absolute;left:-10000px"></div></rich-textarea>
+<div id="buttons"></div>
+<script>window.sent = [];
+const editor = document.querySelector(".ql-editor"), buttons = document.getElementById("buttons");
+document.querySelector("rich-textarea").addEventListener("paste", (e) => {
+  e.preventDefault();
+  const text = e.clipboardData.getData("text/plain");
+  setTimeout(() => { editor.innerText = text; }, 400);
+});
+setInterval(() => {
+  const text = editor.innerText.trim();
+  if (!text) buttons.innerHTML = "";
+  else if (!buttons.firstChild) {
+    const b = document.createElement("button");
+    b.setAttribute("aria-label", "Send message");
+    b.onclick = () => { sent.push(editor.innerText); editor.innerText = ""; };
+    buttons.append(b);
+  }
+}, 50);
+window.addReply = (text, finished) => {
+  const d = document.createElement("model-response");
+  d.innerHTML = '<div class="model-response-text"><message-content><div aria-busy="true"><pre><code></code></pre></div></message-content></div>';
+  d.querySelector("code").textContent = text;
+  document.getElementById("m").append(d);
+  if (finished) finishReply();
+};
+window.finishReply = () => document.getElementById("m").lastChild.querySelector("[aria-busy]").setAttribute("aria-busy", "false");
+</script></body></html>`,
+  },
+};
 
 // Google Chrome no longer loads unpacked extensions from the command line; Chromium still does.
 function findChromium() {
@@ -42,7 +94,8 @@ const block = (tool, args = {}, body) =>
   ["@@BRIDGE", `tool: ${tool}`, ...Object.entries(args).map(([k, v]) => `${k}: ${v}`),
     ...(body === undefined ? [] : ["---", body]), "@@END"].join("\n");
 
-async function open({ mode = "auto", workspace } = {}) {
+async function open({ mode = "auto", workspace, site = "chatgpt" } = {}) {
+  const { url, html } = SITES[site];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
   const ws = workspace || path.join(tmp, "app");
   let browser, server;
@@ -80,8 +133,8 @@ async function open({ mode = "auto", workspace } = {}) {
     const page = await browser.newPage();
     await page.setViewport({ width: 900, height: 700 });
     await page.setRequestInterception(true);
-    page.on("request", (r) => r.url().startsWith("https://chatgpt.com/")
-      ? r.respond({ contentType: "text/html", body: PAGE }) : r.continue());
+    page.on("request", (r) => r.url().startsWith(new URL(url).origin)
+      ? r.respond({ contentType: "text/html", body: html }) : r.continue());
 
     const inPanel = (id, action) => page.evaluate((id, action) => {
       const el = document.querySelector("[data-llm-bridge-panel]")?.shadowRoot.getElementById(id);
@@ -95,22 +148,15 @@ async function open({ mode = "auto", workspace } = {}) {
       throw new Error(`timed out: ${what}\npanel log:\n${await inPanel("log")}`);
     };
     const chat = {
-      ws, page, until, close,
+      ws, ext, page, until, close,
       file: (name) => path.join(ws, name),
       read: (name) => fs.readFileSync(path.join(ws, name), "utf8"),
       exists: (name) => fs.existsSync(path.join(ws, name)),
       click: (id) => inPanel(id, "click"),
       text: (id) => inPanel(id),
       sent: () => page.evaluate(() => window.sent),
-      reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => {
-        const d = document.createElement("div"), pre = document.createElement("pre");
-        d.setAttribute("data-chatgpt-assistant-response", "");
-        if (finished) d.setAttribute("data-final-response", "");
-        pre.textContent = text;
-        d.append(pre);
-        document.getElementById("m").append(d);
-      }, text, finished),
-      finish: () => page.evaluate(() => document.querySelector("#m").lastChild.setAttribute("data-final-response", "")),
+      reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
+      finish: () => page.evaluate(() => window.finishReply()),
       // add a reply and wait for the message the bridge sends back
       async answer(text, timeout) {
         const before = (await chat.sent()).length;
@@ -120,7 +166,7 @@ async function open({ mode = "auto", workspace } = {}) {
       async load(oldReply) {
         await until("the server", () => new Promise((r) =>
           net.connect(port, "127.0.0.1").on("connect", function () { this.end(); r(true); }).on("error", () => r(false))));
-        await page.goto("https://chatgpt.com/");
+        await page.goto(url);
         if (oldReply) await chat.reply(oldReply);
         await until("the panel to connect", async () => (await inPanel("log")).includes("Connected."));
         await sleep(3000); // the panel marks old replies as seen 2.5 s after it starts

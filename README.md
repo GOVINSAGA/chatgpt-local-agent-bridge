@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.9.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.9.2** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -182,7 +182,7 @@ Standard library only, like the server. The tests use temporary folders and a fr
 touch your config, your workspace or a running server.
 
 **Browser tests** (Node 18+) run the real extension and server in Chromium against a mock ChatGPT page, with
-a scripted LLM: undo, approvals, cut-off replies, and a small project built in parts, tested and fixed.
+a scripted LLM (one scenario uses a mock Gemini page): undo, approvals, cut-off replies, and a small project built in parts, tested and fixed.
 
 ```
 cd tests/e2e
@@ -191,6 +191,7 @@ npx playwright install chromium
 node run.cjs
 ```
 
+`node run.cjs --only <text>` runs the scenarios whose name contains the text.
 `node run.cjs --project <empty or new folder>` builds only the sample project and keeps it, so you can look at
 the result. A mock page can't show that a chat site changed its HTML - try the real site for that.
 

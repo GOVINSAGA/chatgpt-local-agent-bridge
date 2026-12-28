@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | see git log |
+| 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | see git log |
+| 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | `90a08e1` |
 | 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | `2fc33bb` |
 | 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | `4ddcc4a`, `9f5edc1` |
 | 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | `3c5eff5` |
@@ -40,6 +41,25 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.9.2 - Fix: Gemini results never sent; opening an old chat ran its last reply
+Found in real use on Gemini, whose adapter had been an untested guess: results appeared in the chat box
+and stayed there.
+**Problem 1.** Gemini's editor (Quill) has a second, hidden editable box, `.ql-clipboard`, and the adapter
+picked that one. It is always empty, so the bridge typed the results twice (paste, then the "nothing
+arrived" fallback) and took the empty box for "message sent" - without ever pressing Send.
+**Problem 2.** Opening an old chat from the empty start page ran that chat's last reply again: the panel
+could not tell it from a new chat.
+**Problem 3.** Found while checking the fix on the real page: a hot-swapped `content.js` was lost on refresh.
+Chrome caches the script when the extension is loaded and gives that old copy to every new page.
+**Change.**
+- Gemini adapter rebuilt from the live page: the real editor, `aria-busy` as "still writing", message ids.
+- `setInput()` waits up to 3 s for editors that accept a paste but insert it a moment later.
+- From an empty page, a chat that appears with more than one reply is an old chat: its replies are marked
+  as seen. A new chat starts with a single reply, which still runs.
+- `background.js`: a page that starts with Chrome's cached `content.js` after an update gets the current one.
+- Browser tests for all of this, with a mock Gemini page modelled on the real one.
+**Why it's better.** The loop can run on a third site, and old work is never repeated by accident.
 
 ## 0.9.1 - Fix: loop stalls when a long reply is cut off
 Found in real use: ChatGPT wrote a large script in one reply and stopped mid-line at `static =`.

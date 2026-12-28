@@ -147,7 +147,7 @@ asking for the block (at most two in a row, never for replies that were already 
 
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
-marked as seen and never executed.
+marked as seen and never executed. (From an empty page, several replies appearing at once mean an old chat.)
 
 ### 4.2 Reading code blocks
 Code is extracted from code-block elements (`pre`, or ChatGPT's newer `div[data-code-block-source]`),
@@ -305,7 +305,7 @@ context to the chat through the server) builds on it.
 | Change | What happens automatically |
 |---|---|
 | `bridge_server.py` edited | `watch_own_code()` compiles the new file; if valid and no job is running → exit code 3 → `start_server.bat` relaunches it. Broken code is refused and the old server keeps running |
-| `content.js` edited | `background.js` compares per-file hashes from `/ext-version` and re-injects the new script into open chat tabs; the new instance takes over and the old one shuts itself down. No reload, no page refresh |
+| `content.js` edited | `background.js` compares per-file hashes from `/ext-version` and re-injects the new script into open chat tabs; the new instance takes over and the old one shuts itself down. Pages loaded later start with the copy Chrome cached when the extension was loaded, so they report in (`pageLoaded`) and get the current file too. No reload, no page refresh |
 | `background.js` / `manifest.json` edited | Panel shows a one-click reload notice (see 10.3 for why it isn't automatic) |
 | Code ready to publish | A request file in `.bridge/` → the server commits and pushes with the PC's own Git login, after a secrets check |
 
@@ -372,7 +372,8 @@ any model, survives Markdown rendering, and keeps every action visible in the tr
 
 - Site selectors need maintenance when chat websites change (contained to the adapters).
 - Undo covers the file tools, not what commands change; there is no redo.
-- Gemini / Qwen / Mistral / Grok adapters are untested guesses.
+- Qwen / Mistral / Grok adapters are untested guesses. An old chat that holds a single reply, opened from the
+  empty start page, looks like a new chat, so its reply would run.
 - Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, history of past jobs.
 
 ---

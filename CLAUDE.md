@@ -54,12 +54,15 @@ workaround for a chat session without git access).
   send button `form button[aria-label="Send"]`, input is ProseMirror (paste event keeps newlines).
 - DeepSeek: replies `.ds-markdown`; finished when the copy/regenerate row (`.ds-button--iconLabelTertiary`)
   appears next to the `.ds-message` wrapper; Enter sends.
+- Gemini: replies `message-content`, still writing while `[aria-busy="true"]` inside `model-response`; input is
+  `.ql-editor` only (a hidden, always empty `.ql-clipboard` sits next to it); pastes arrive late; Send exists only with text.
 - Long results become a ChatGPT "pasted text" attachment: always verify that Send actually sent.
 - Models write `content: |` instead of `---`; the parser accepts it. Empty writes are refused, never "OK".
 - Models sometimes announce a step without a block -> the panel nudges (max 2).
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
-  background/manifest changes need one manual reload.
+  background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension
+  load, so `background.js` re-injects the current one (`pageLoaded`).
 - Command output must go to temp files, not pipes: background children (dev servers) inherit pipes and
   hang the job forever on Windows. Long-running programs use `start`/`ps`/`logs`/`stop`.
 - The LLM must never be able to edit the live bridge: sandbox, read-only mirror, `validate_workspace()`.
@@ -69,4 +72,4 @@ workaround for a chat session without git access).
   diagnostics) to the chat through the server, with diff review. Option C later: an OpenAI-compatible
   `/v1/chat/completions` endpoint so Cline/Continue can use the web chat (fragile: history mismatch, ToS risk).
 - Also: job history, file upload into the chat, untested adapters
-  (Gemini, Qwen, Mistral, Grok).
+  (Qwen, Mistral, Grok).

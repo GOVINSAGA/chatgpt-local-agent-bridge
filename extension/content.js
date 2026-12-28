@@ -61,9 +61,16 @@
     {
       name: "Gemini",
       match: /gemini\.google\.com$/,
-      messages: () => qa("message-content, .model-response-text"),
-      isGenerating: () => !!stopButton(),
-      input: () => lastVisible('.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"]'),
+      // Verified on gemini.google.com, Dec 2026.
+      messages: () => qa("message-content").filter((el) => !el.closest("model-thoughts")),
+      isGenerating: () => {
+        if (stopButton()) return true;
+        const m = qa("model-response").pop();
+        return !!m && !!m.querySelector('[aria-busy="true"]');
+      },
+      messageId: (el) => el.id,
+      // only .ql-editor: Quill keeps a second, hidden editable box (.ql-clipboard) that is always empty
+      input: () => lastVisible('.ql-editor[contenteditable="true"]'),
       sendButton: () => q('button[aria-label*="Send" i]'),
     },
     {
@@ -140,6 +147,12 @@
   const isComplete = (t) => (t.match(/@@END/g) || []).length >= (t.match(/@@BRIDGE/g) || []).length;
 
   // ------------------------------------------------------------------ writing into the chat box
+  // ChatGPT turns a long paste into a file-like attachment
+  const attachmentOf = (box) => {
+    const form = box.closest("form");
+    return form && form.querySelector('[aria-label*="Remove pasted text" i], [aria-label*="Remove file" i]');
+  };
+
   async function setInput(el, text) {
     el.focus();
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
@@ -156,8 +169,11 @@
     sel.addRange(range);
     const dt = new DataTransfer();
     dt.setData("text/plain", text);
-    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    const before = el.innerText;
+    const taken = !el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     await sleep(200);
+    // Some editors (Gemini) insert the paste a moment later; typing it as well would double the text.
+    for (let i = 0; taken && i < 30 && el.innerText === before && !attachmentOf(el); i++) await sleep(100);
     if (!(el.innerText || "").trim()) document.execCommand("insertText", false, text);
   }
 
@@ -183,9 +199,7 @@
     const pending = () => {
       const box = site.input();
       const typed = box ? ((box.value !== undefined ? box.value : box.innerText) || "").trim() : "";
-      const form = (box || el).closest("form");
-      const attachment = form && form.querySelector('[aria-label*="Remove pasted text" i], [aria-label*="Remove file" i]');
-      return !!typed || !!attachment;
+      return !!typed || !!attachmentOf(box || el);
     };
     const findSend = () => {
       const form = el.closest("form");
@@ -312,6 +326,7 @@
   }
 
   let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
+  let emptyChat = false, firstSeen = 0; // no messages yet: a new chat, or an old one that is still loading
   function tick() {
     if (!alive()) {
       clearInterval(timer);
@@ -341,10 +356,10 @@
       });
     }
     // Opening another (old) conversation in the same tab: don't re-run its replies.
-    // A brand-new chat (no messages before the URL changed) is not seeded.
     if (location.pathname !== currentPath) {
       currentPath = location.pathname;
       if (prevCount > 0) seedAt = Date.now() + 2500;
+      else { emptyChat = true; firstSeen = 0; }
       return;
     }
     if (seedAt) {
@@ -354,6 +369,13 @@
       return;
     }
     prevCount = site.messages().length;
+    // From an empty page: a new chat starts with one reply, an old chat appears with all of them.
+    if (emptyChat && prevCount) {
+      firstSeen = firstSeen || Date.now();
+      if (Date.now() - firstSeen < 2000) return;
+      emptyChat = false;
+      if (prevCount > 1) { seedExisting(); return; }
+    }
     const r = lastReply();
     if (!r || !r.text) {
       if (r && !site.isGenerating()) { loops = 0; maybeNudge(r); } // no actions: finished, a question, or a stall
@@ -605,11 +627,14 @@
   }
 
   // ------------------------------------------------------------------ start
+  // Loaded by Chrome with the page (not injected by background.js): this copy may be outdated.
+  if (!window.__llmBridgeInjected) bg("pageLoaded");
   syncControls();
   refreshServer();
   // Don't execute replies that were already on the page when it loaded.
   setTimeout(() => {
     seedExisting();
+    emptyChat = !site.messages().length;
     timer = setInterval(tick, 800);
   }, 2500);
 })();

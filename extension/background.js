@@ -102,7 +102,10 @@ async function checkForUpdate() {
     // remember hot files as applied, so they are not swapped again
     for (const n of hot) { if (r.files[n] === undefined) delete loadedFiles[n]; else loadedFiles[n] = r.files[n]; }
     await chrome.storage.session.set({ loadedFiles });
-    if (hot.includes("content.js")) await injectIntoOpenTabs();
+    if (hot.includes("content.js")) {
+      await chrome.storage.session.set({ contentChanged: true });
+      await injectIntoOpenTabs();
+    }
   }
   return cold.length ? { needsReload: cold } : { hotSwapped: hot };
 }
@@ -114,14 +117,31 @@ async function injectIntoOpenTabs() {
   for (const s of cs) {
     let tabs = [];
     try { tabs = await chrome.tabs.query({ url: s.matches }); } catch (e) { continue; }
-    for (const t of tabs) {
-      chrome.scripting.executeScript({ target: { tabId: t.id }, files: s.js }).catch(() => {});
-    }
+    for (const t of tabs) inject(t.id);
   }
+}
+
+async function inject(tabId) {
+  const target = { tabId };
+  try {
+    await chrome.scripting.executeScript({ target, func: () => { window.__llmBridgeInjected = true; } });
+    await chrome.scripting.executeScript({ target, files: ["content.js"] });
+  } catch (e) { /* the tab was closed or moved to another site */ }
 }
 chrome.runtime.onInstalled.addListener(injectIntoOpenTabs); // first install / manual reload
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  (msg.type === "checkUpdate" ? checkForUpdate() : call(msg.type, msg.payload)).then(sendResponse);
+// Chrome keeps the content.js it read when the extension was loaded and gives that copy to every newly
+// loaded page. After a hot-swap it is outdated, so a page that starts with it gets the current file.
+async function refreshOutdatedCopy(tab) {
+  const { contentChanged } = await chrome.storage.session.get({ contentChanged: false }); // cleared on reload
+  if (contentChanged && tab) await inject(tab.id);
+  return { replaced: contentChanged };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const answer = msg.type === "checkUpdate" ? checkForUpdate()
+    : msg.type === "pageLoaded" ? refreshOutdatedCopy(sender.tab)
+    : call(msg.type, msg.payload);
+  answer.then(sendResponse);
   return true; // async response
 });
