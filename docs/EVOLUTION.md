@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | see git log |
+| 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | see git log |
+| 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | `3c5eff5` |
 | 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | `bbfee51` |
 | 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | `670fe5f` |
 | 0.6.2 | 2026-12-09 | Fix: empty files from YAML-style blocks; unsent results | `7465e9f` |
@@ -37,6 +38,15 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.8.1 - Fix: edits changed every line ending in a file
+**Problem.** On Windows, `replace_in_file` and the JSON formatter read files as text and wrote them back
+as text. Python turned every `\n` into `\r\n` on the way out, so a one-word edit rewrote the whole file and
+could show up in git as a change on every line.
+**Change.** Both now work on the exact bytes: the FIND text matches either line ending, the replacement uses
+the one the file already has, and untouched lines stay byte-identical, even in files with mixed endings.
+Found while adding the first automated tests (`tests/`, standard library `unittest`), which now cover it.
+**Why it's better.** Diffs show only what the LLM changed - essential when reviewing its work in VS Code.
 
 ## 0.8.0 - Background programs, and no more jobs that hang forever
 Found in real use: building the pet store, ChatGPT started its web server with `Start-Process python app.py`

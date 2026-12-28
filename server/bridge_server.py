@@ -32,7 +32,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -480,6 +480,11 @@ def t_append_file(a, body):
     return t_write_file(a, body, append=True)
 
 
+def read_exact(p: Path) -> str:
+    """Text of a file with its line endings untouched (Path.read_text turns \\r\\n into \\n)."""
+    return p.read_bytes().decode("utf-8")
+
+
 def t_replace_in_file(a, body):
     """Body format:  <<<<<<< FIND\\nold\\n=======\\nnew\\n>>>>>>> REPLACE"""
     p = resolve_path(a.get("path"), must_exist=True, write=True)
@@ -487,14 +492,18 @@ def t_replace_in_file(a, body):
     if not m:
         raise ToolError("body must be: <<<<<<< FIND / old text / ======= / new text / >>>>>>> REPLACE")
     old, new = m.group(1), m.group(2)
-    text = p.read_text(encoding="utf-8")
-    count = text.count(old)
+    text = read_exact(p)
+    # the LLM always sends \n; match either line ending and write back the one the file uses
+    find = re.compile(r"\r?\n".join(re.escape(line) for line in old.split("\n")))
+    count = len(find.findall(text))
     if count == 0:
         raise ToolError("FIND text not found in file (it must match exactly, including indentation)")
     if count > 1 and not as_bool(a.get("all")):
         raise ToolError(f"FIND text appears {count} times; make it unique or add 'all: true'")
-    text = text.replace(old, new) if as_bool(a.get("all")) else text.replace(old, new, 1)
-    p.write_text(text, encoding="utf-8")
+    if "\r\n" in text:
+        new = new.replace("\n", "\r\n")
+    text = find.sub(lambda _: new, text, count=0 if as_bool(a.get("all")) else 1)
+    p.write_bytes(text.encode("utf-8"))
     return f"replaced {count if as_bool(a.get('all')) else 1} occurrence(s) in {rel(p)}"
 
 
@@ -655,8 +664,9 @@ def t_format(a, body):
             used = _try_formatters(f, [[py, "-m", "black", "-q"], ["ruff", "format"], [py, "-m", "autopep8", "-i"]])
         elif ext == ".json":
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                f.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                text = read_exact(f)
+                pretty = json.dumps(json.loads(text), indent=2, ensure_ascii=False) + "\n"
+                f.write_bytes((pretty.replace("\n", "\r\n") if "\r\n" in text else pretty).encode("utf-8"))
                 used = "python json"
             except ValueError as e:
                 report.append(f"{rel(f)}: invalid JSON ({e})")

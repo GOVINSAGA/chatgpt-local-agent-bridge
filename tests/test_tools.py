@@ -70,6 +70,26 @@ class FileTools(BridgeTest):
         bridge.t_format({"path": "a.json"}, "")
         self.assertEqual(f.read_text(encoding="utf-8"), '{\n  "b": 1\n}\n')
 
+    def test_edits_keep_the_line_endings_of_the_file(self):
+        for eol in (b"\n", b"\r\n"):
+            with self.subTest(eol=eol):
+                f = self.put("a.txt", eol.join([b"one", b"two", b"three", b""]))
+                bridge.t_replace_in_file({"path": "a.txt"}, edit("one\ntwo", "1\n2"))
+                self.assertEqual(f.read_bytes(), eol.join([b"1", b"2", b"three", b""]))
+                j = self.put("a.json", b'{"b":' + eol + b"1}" + eol)
+                bridge.t_format({"path": "a.json"}, "")
+                self.assertEqual(j.read_bytes(), eol.join([b"{", b'  "b": 1', b"}", b""]))
+
+    def test_replace_leaves_mixed_line_endings_alone(self):
+        f = self.put("a.txt", b"one\r\ntwo\nthree\r\n")
+        bridge.t_replace_in_file({"path": "a.txt"}, edit("two", "2"))
+        self.assertEqual(f.read_bytes(), b"one\r\n2\nthree\r\n")
+
+    def test_replacement_text_is_literal(self):
+        f = self.put("a.txt", b"x\n")
+        bridge.t_replace_in_file({"path": "a.txt"}, edit("x", r"\1 \n \g<0>"))
+        self.assertEqual(f.read_bytes(), rb"\1 \n \g<0>" + b"\n")
+
 
 class Processes(BridgeTest):
     def test_python_output_and_exit_code(self):
