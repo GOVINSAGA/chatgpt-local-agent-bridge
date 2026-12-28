@@ -7,7 +7,8 @@ The history on GitHub and the story in `docs/` always match.
 ## The checklist (for every change)
 
 1. **Make the change** in the real project (`E:\claude-llm-bridge`).
-2. **Test it**: run `python -m unittest discover -s tests`, add a test for server changes, then try it for real (server tool / extension / live site, whatever the change touches).
+2. **Test it**: run `python -m unittest discover -s tests`, add a test for server changes; for
+   panel changes also `node tests/e2e/run.cjs`; then try it for real (server tool / extension / live site, whatever the change touches).
 3. **Bump the version** when behaviour changes:
    - `VERSION` in `server/bridge_server.py`
    - `"version"` in `extension/manifest.json` only when `background.js` or `manifest.json` change -

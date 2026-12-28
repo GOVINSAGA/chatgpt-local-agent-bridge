@@ -7,3 +7,4 @@ credentials/
 *.token
 .env
 .bridge/
+node_modules/

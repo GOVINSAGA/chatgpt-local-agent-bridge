@@ -22,6 +22,8 @@ so code quality, docs and a clean commit history matter.
   detection, panel UI in shadow DOM, stall nudge), `background.js` (relay, auto-pairing, self-update),
   `popup.*`, `manifest.json`.
 - `tests/` - server tests (`unittest`). `helpers.py` points the server at a throwaway project and workspace.
+  `tests/e2e/` - browser tests (puppeteer-core + Playwright's Chromium): `node tests/e2e/run.cjs`, or
+  `--project <new folder>` to build and keep a sample project. Run them for every `extension/` change.
 - `start_server.bat` - starts the server and relaunches it when it exits with code 3 (self-restart).
 - `workspace/` - the bridge's own workspace: `WORKSPACE_GUIDE.txt` + `claude-llm-bridge/` (read-only
   mirror of this repo, kept in sync by the server). Git-ignored. Don't edit the mirror by hand.

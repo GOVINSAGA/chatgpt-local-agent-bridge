@@ -181,6 +181,19 @@ python -m unittest discover -s tests
 Standard library only, like the server. The tests use temporary folders and a free port, so they never
 touch your config, your workspace or a running server.
 
+**Browser tests** (Node 18+) run the real extension and server in Chromium against a mock ChatGPT page, with
+a scripted LLM: undo, approvals, cut-off replies, and a small project built in parts, tested and fixed.
+
+```
+cd tests/e2e
+npm install
+npx playwright install chromium
+node run.cjs
+```
+
+`node run.cjs --project <empty or new folder>` builds only the sample project and keeps it, so you can look at
+the result. A mock page can't show that a chat site changed its HTML - try the real site for that.
+
 ## Troubleshooting
 
 - **Panel says "not reachable"** – the server window isn't running, or the port differs.

@@ -325,7 +325,8 @@ flowchart TD
 |---|---|
 | Server, automated (`tests/`, `python -m unittest discover -s tests`) | Parser variants; sandbox and read-only mirror; blocked commands; file tools; timeouts and background children; approvals; undo of every file tool, user-edit conflicts and retries; token, pairing and Host checks over real HTTP |
 | Server, by hand during development | Every tool; parser edge cases (code containing ```` ``` ````, indentation); sandbox escape (`../`); blocked commands; approve / reject / approve-all / reject-all; read-only backup refusals; mirror add/update/delete; pairing refusals (no origin, web origin, DNS rebinding, second extension); push mailbox against a real git remote (normal, secret staged, empty message) |
-| Extension end-to-end | Headless Chromium with the real extension and a mock chat page: streaming detection, old-reply protection, approval cards, auto-send, automatic pairing (no token / wrong token), hot-swap of `content.js`, server self-restart |
+| Extension, automated (`tests/e2e/`, `node run.cjs`) | The real extension and server in Chromium with a mock ChatGPT page and a scripted LLM: undo, approvals, old and unfinished replies, cut-off replies, building a small project in parts |
+| Extension, by hand during development | Headless Chromium with the real extension and a mock chat page: streaming detection, old-reply protection, approval cards, auto-send, automatic pairing (no token / wrong token), hot-swap of `content.js`, server self-restart |
 | Live sites | Real ChatGPT and DeepSeek sessions running multi-step tasks (create, run, edit with `replace_in_file`, format, delete) until `TASK COMPLETE` |
 
 ---

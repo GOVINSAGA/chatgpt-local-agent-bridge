@@ -1,0 +1,7 @@
+{
+  "name": "llm-web-bridge-e2e",
+  "private": true,
+  "description": "Browser tests: the real extension and server against a mock chat page",
+  "scripts": { "test": "node run.cjs" },
+  "devDependencies": { "puppeteer-core": "^25.1.0" }
+}
