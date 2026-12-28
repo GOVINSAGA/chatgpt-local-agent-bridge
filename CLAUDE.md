@@ -53,12 +53,14 @@ workaround for a chat session without git access).
   `data-final-response` is present / no Stop button, code blocks `div[data-code-block-source]` (not `<pre>`),
   send button `form button[aria-label="Send"]`, input is ProseMirror (paste event keeps newlines).
 - DeepSeek: replies `.ds-markdown`; finished when the copy/regenerate row (`.ds-button--iconLabelTertiary`)
-  appears next to the `.ds-message` wrapper; Enter sends.
+  appears next to the `.ds-message` wrapper; Enter sends. After an outage a message holds only
+  thinking and no answer. Sometimes it writes its own tool calls (`DSML ... invoke`) instead of blocks.
 - Gemini: replies `message-content`, still writing while `[aria-busy="true"]` inside `model-response`; input is
   `.ql-editor` only (a hidden, always empty `.ql-clipboard` sits next to it); pastes arrive late; Send exists only with text.
 - Long results become a ChatGPT "pasted text" attachment: always verify that Send actually sent.
 - Models write `content: |` instead of `---`; the parser accepts it. Empty writes are refused, never "OK".
-- Models sometimes announce a step without a block -> the panel nudges (max 2).
+- Models sometimes announce a step without a block -> the panel nudges (max 2). No reply at all (outage)
+  -> it asks to continue after `QUIET_S`. Never send or overwrite text the user is typing.
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension

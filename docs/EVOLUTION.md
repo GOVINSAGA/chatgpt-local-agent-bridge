@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | see git log |
+| 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | see git log |
+| 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | `3512e73` |
 | 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | `90a08e1` |
 | 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | `2fc33bb` |
 | 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | `4ddcc4a`, `9f5edc1` |
@@ -41,6 +42,22 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.9.3 - The loop continues by itself after an outage
+Found in real use: DeepSeek reported "Server is temporarily unavailable" and stopped while still thinking.
+The task went on only after the user typed something.
+**Problem.** The panel reacted only to new replies. When none came, or one without action blocks that did not
+announce a step, it waited forever. In the same chat DeepSeek also fell back to its own tool-call format
+(`DSML ... invoke`), which the bridge can't run, with the same silent result.
+**Change (`content.js`).**
+- After every message the bridge sends, it expects an answer. If nothing on the page changes for 30 s, it asks
+  the LLM to continue; then after 1, 2, 5 and 5 minutes, and then it says that it stopped.
+- A reply to the bridge must contain blocks, ask a question or say `TASK COMPLETE`. Anything else broke off and
+  gets the existing nudge (two at most). A foreign tool-call format gets an explanation with an example.
+- DeepSeek counts as "still writing" while it only shows its thinking.
+- Fix: the retry loop for Send could send text the user had just started typing. It now acts only on its own
+  text, and the recovery waits while there is text in the chat box.
+**Why it's better.** Short outages no longer need a person at the keyboard, without spamming the chat.
 
 ## 0.9.2 - Fix: Gemini results never sent; opening an old chat ran its last reply
 Found in real use on Gemini, whose adapter had been an untested guess: results appeared in the chat box

@@ -141,6 +141,12 @@ action block, so nothing runs and the loop stalls. When a finished reply has no 
 ("I'll / let me / first, …"), isn't a question and isn't `TASK COMPLETE`, the panel sends one short nudge
 asking for the block (at most two in a row, never for replies that were already on the page).
 
+**No reply at all.** An outage can swallow the reply, or stop it while the model is still thinking. After each
+message it sends, the bridge therefore expects an answer: if the page is idle and unchanged for 30 s it asks
+the LLM to continue, with growing waits (1, 2, 5, 5 minutes), and then gives up with a message. A reply to the
+bridge with neither blocks, a question nor `TASK COMPLETE` is treated as a stall too. Messages the user typed
+themselves are not covered: the bridge only follows up on its own.
+
 **Cut-off replies.** A long file can hit the site's length limit, so the reply finishes without its last
 `@@END`. Half a block must never run (it could save half a file). If a finished reply stays incomplete for
 8 s, the panel says so and asks for the blocks again in smaller parts, at most two times in a row.

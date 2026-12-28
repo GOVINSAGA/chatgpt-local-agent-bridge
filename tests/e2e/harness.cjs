@@ -66,6 +66,34 @@ window.addReply = (text, finished) => {
 window.finishReply = () => document.getElementById("m").lastChild.querySelector("[aria-busy]").setAttribute("aria-busy", "false");
 </script></body></html>`,
   },
+  // As seen on chat.deepseek.com, Dec 2026: every message is a .ds-message whose parent also holds a row of
+  // icon buttons (missing while the reply is being written); thinking has its own .ds-markdown; Enter sends.
+  deepseek: {
+    url: "https://chat.deepseek.com/a/chat",
+    html: `<html><body><div id="m"></div><textarea style="width:420px;height:120px"></textarea>
+<script>window.sent = [];
+const message = (html, finished) => {
+  const d = document.createElement("div");
+  d.innerHTML = '<div class="ds-message">' + html + "</div>";
+  document.getElementById("m").append(d);
+  if (finished) finishReply();
+  return d;
+};
+window.finishReply = () => document.getElementById("m").lastChild.insertAdjacentHTML("beforeend", '<div class="ds-button--iconLabelTertiary"></div>');
+document.querySelector("textarea").onkeydown = (e) => {
+  if (e.key !== "Enter" || !e.target.value) return;
+  sent.push(e.target.value);
+  message("<p></p>", true).querySelector("p").textContent = e.target.value;
+  e.target.value = "";
+};
+window.addReply = (text, finished) => {
+  message('<div class="ds-markdown"><pre></pre></div>', finished).querySelector("pre").textContent = text;
+};
+window.addThinking = (text, finished) => {
+  message('<div class="ds-think-content"><div class="ds-markdown"></div></div>', finished).querySelector(".ds-markdown").textContent = text;
+};
+</script></body></html>`,
+  },
 };
 
 // Google Chrome no longer loads unpacked extensions from the command line; Chromium still does.
@@ -94,7 +122,7 @@ const block = (tool, args = {}, body) =>
   ["@@BRIDGE", `tool: ${tool}`, ...Object.entries(args).map(([k, v]) => `${k}: ${v}`),
     ...(body === undefined ? [] : ["---", body]), "@@END"].join("\n");
 
-async function open({ mode = "auto", workspace, site = "chatgpt" } = {}) {
+async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds } = {}) {
   const { url, html } = SITES[site];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
   const ws = workspace || path.join(tmp, "app");
@@ -116,6 +144,12 @@ async function open({ mode = "auto", workspace, site = "chatgpt" } = {}) {
       fs.copyFileSync(path.join(REPO, "server", f), path.join(tmp, "server", f));
     const ext = path.join(tmp, "extension");
     fs.cpSync(path.join(REPO, "extension"), ext, { recursive: true });
+    if (quietSeconds) { // don't make the tests wait as long as a real outage
+      const file = path.join(ext, "content.js"), code = fs.readFileSync(file, "utf8");
+      const quick = code.replace(/const QUIET_S = \[.*?\];/, `const QUIET_S = ${JSON.stringify(quietSeconds)};`);
+      if (quick === code) throw new Error("QUIET_S not found in content.js");
+      fs.writeFileSync(file, quick);
+    }
     const port = await freePort();
     fs.writeFileSync(path.join(tmp, "server", "config.json"), JSON.stringify({
       port, mode, workspace: ws, workspaces: { app: ws }, backup_sync: false, push_requests: false, auto_restart: false }));

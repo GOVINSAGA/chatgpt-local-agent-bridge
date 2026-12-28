@@ -109,6 +109,44 @@ const scenarios = {
     assert.equal((await chat.sent()).length, 1);
   },
 
+  async "DeepSeek: a chat that goes silent is asked to continue"(chat) {
+    await chat.load();
+    const count = async () => (await chat.sent()).length;
+    const think = (text, finished) => chat.page.evaluate((t, f) => window.addThinking(t, f), text, finished);
+    await chat.answer(block("mkdir", { path: "a" }));
+    await think("still thinking", false);
+    await sleep(8000);
+    assert.equal(await count(), 1, "a slow reply must not be interrupted");
+    await chat.finish(); // the outage: thinking stopped, no answer
+    assert.match((await chat.until("the first request", async () => (await chat.sent())[1])), /continue/i);
+    // still down: no reply at all. A message the user is typing must not be replaced.
+    await chat.page.evaluate(() => { document.querySelector("textarea").value = "my own text"; });
+    await sleep(8000);
+    assert.equal(await count(), 2);
+    assert.equal(await chat.page.evaluate(() => document.querySelector("textarea").value), "my own text");
+    await chat.page.evaluate(() => { document.querySelector("textarea").value = ""; });
+    await chat.until("the second request", async () => (await count()) === 3);
+    assert.match(await chat.answer(block("mkdir", { path: "b" })), /-> OK/); // back online: the loop goes on
+    await chat.reply("All folders are there. TASK COMPLETE");
+    await sleep(8000);
+    assert.equal(await count(), 4, "a finished task must be left alone");
+  },
+
+  async "DeepSeek: a long outage ends with a clear message"(chat) {
+    await chat.load();
+    await chat.answer(block("mkdir", { path: "a" }));
+    await chat.until("the panel to give up", async () => (await chat.text("log")).includes("Still no reply"), 45000);
+    assert.equal((await chat.sent()).length, 3); // the results and two requests
+  },
+
+  async "DeepSeek: replies in the wrong format are sent back"(chat) {
+    await chat.load();
+    await chat.answer(block("mkdir", { path: "a" }));
+    const wrong = await chat.answer('<||DSML||calls>\n<||DSML||invoke name="read_file">\n<||DSML||parameter name="path">index.html</||DSML||parameter>');
+    assert.match(wrong, /tool-call format[\s\S]*@@BRIDGE/);
+    assert.match(await chat.answer("Some primitives lack indices, the renderer handles"), /no @@BRIDGE block/); // stopped mid-sentence
+  },
+
   // The scripted LLM behaves like the real one did: it sends one huge file, is cut off, then follows
   // the bridge's request and sends the file in parts, tests it and fixes a bug.
   async "a long file is rebuilt in parts, tested and fixed"(chat) {
@@ -141,7 +179,8 @@ async function run(name, options) {
   const started = Date.now();
   let chat;
   try {
-    chat = await open({ mode: name === manual ? "manual" : "auto", site: name.startsWith("Gemini") ? "gemini" : "chatgpt", ...options });
+    chat = await open({ mode: name === manual ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
+      quietSeconds: name.startsWith("DeepSeek") && [5, 5], ...options });
     await scenarios[name](chat);
     console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
     return true;

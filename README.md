@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.9.2** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.9.3** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -182,7 +182,7 @@ Standard library only, like the server. The tests use temporary folders and a fr
 touch your config, your workspace or a running server.
 
 **Browser tests** (Node 18+) run the real extension and server in Chromium against a mock ChatGPT page, with
-a scripted LLM (one scenario uses a mock Gemini page): undo, approvals, cut-off replies, and a small project built in parts, tested and fixed.
+a scripted LLM (on mock ChatGPT, Gemini and DeepSeek pages): undo, approvals, cut-off replies, and a small project built in parts, tested and fixed.
 
 ```
 cd tests/e2e
@@ -203,6 +203,9 @@ the result. A mock page can't show that a chat site changed its HTML - try the r
 - **Reply not detected** – click *Run last reply*; if that also finds nothing, the site's
   selectors need updating (see above).
 - **"Reply was cut off before @@END"** – the reply hit the site's length limit, so nothing in it ran. The panel asks the LLM for smaller parts by itself (twice at most; not when *Watch* or *Auto-send* is off).
+- **The chat site has an outage** ("Server is temporarily unavailable", a reply that stops while thinking) – the
+  panel asks the LLM to continue after 30 s without any change, then after 1, 2, 5 and 5 minutes. It never does
+  so while you have text in the chat box. To stop it, turn off *Watch*.
 - **Results typed but not sent** – the site's send button changed; turn off *Auto-send* and press Send yourself, or update `sendButton` in the adapter.
 - **LLM writes blocks outside a code block** – remind it: "always wrap @@BRIDGE blocks in a ~~~text fence".
 

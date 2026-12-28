@@ -51,8 +51,7 @@
       isGenerating: () => {
         if (stopButton()) return true;
         if (!q(".ds-button--iconLabelTertiary")) return false;
-        const m = qa(".ds-markdown").filter((el) => !el.closest(".ds-think-content")).pop();
-        const wrap = m && m.closest(".ds-message");
+        const wrap = qa(".ds-message").pop(); // the newest message, also while it only shows its thinking
         return !!wrap && !wrap.parentElement.querySelector(".ds-button--iconLabelTertiary");
       },
       input: () => lastVisible("textarea"),
@@ -184,8 +183,15 @@
     el.dispatchEvent(new KeyboardEvent("keyup", opts));
   }
 
+  const boxText = () => {
+    const box = site.input();
+    return box ? ((box.value !== undefined ? box.value : box.innerText) || "").trim() : "";
+  };
+
   async function sendToChat(text, send) {
     const el = site.input();
+    const lastText = replyText();
+    const sent = () => { awaiting = { path: location.pathname, reply: lastText, since: Date.now() }; expecting = true; };
     if (!el) {
       await navigator.clipboard.writeText(text).catch(() => {});
       log("Chat box not found - results copied to clipboard, paste them manually.", "bad");
@@ -196,10 +202,11 @@
     // Long pastes can become an attachment that needs a moment to process, and a click on a
     // not-yet-ready Send button is silently ignored. So: click, then CHECK that the message
     // actually left the composer; retry for up to ~20 s.
+    // Only OUR text counts: what the user types after it was sent must never be sent for them.
+    let ours = "";
     const pending = () => {
       const box = site.input();
-      const typed = box ? ((box.value !== undefined ? box.value : box.innerText) || "").trim() : "";
-      return !!typed || !!attachmentOf(box || el);
+      return (!!boxText() && boxText().startsWith(ours)) || !!attachmentOf(box || el);
     };
     const findSend = () => {
       const form = el.closest("form");
@@ -207,8 +214,9 @@
       return inForm || (site.sendButton && site.sendButton());
     };
     await sleep(700);
+    ours = boxText().slice(0, 60);
     for (let attempt = 0; attempt < 20; attempt++) {
-      if (!pending()) return; // sent
+      if (!pending()) return sent();
       const btn = findSend();
       if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") btn.click();
       else if (!btn && attempt % 4 === 3) pressEnter(site.input() || el);
@@ -217,14 +225,15 @@
     if (pending()) {
       log("Could not send the results automatically - please press Send.", "bad");
       setStatus("results waiting - press Send");
-    }
+    } else sent();
   }
 
   // ------------------------------------------------------------------ running a job
   async function runReply(r, { manual = false } = {}) {
     if (busy) return;
     busy = true;
-    nudges = cutOffs = 0;
+    nudges = cutOffs = revivals = 0;
+    awaiting = null;
     markProcessed(keyFor(r));
     setStatus("running");
     try {
@@ -279,7 +288,12 @@
   // Some models reply "First, I'll inspect the workspace..." and stop, without an action block.
   // Then nothing runs and the loop stalls. Detect that and ask the model to send the block.
   const NUDGE_TEXT = "[BRIDGE] Your last reply described a step but contained no @@BRIDGE block, so nothing ran. " +
-    "Send the @@BRIDGE block(s) for that step now (inside a ~~~text fence). Do not just describe what you will do.";
+    "Send the @@BRIDGE block(s) for the next step now (inside a ~~~text fence). Do not just describe what you will do. " +
+    "If the whole task is finished, reply with a short summary and the words TASK COMPLETE.";
+  // e.g. DeepSeek sometimes falls back to the tool calls it was trained on
+  const FOREIGN_CALL = /\bDSML\b|<\W*(?:invoke|tool_calls?|function_calls?)\b/i;
+  const FOREIGN_TEXT = "[BRIDGE] Your last reply used a built-in tool-call format. That does not work here, so nothing ran. " +
+    "Send the same step again as @@BRIDGE blocks, for example:\n~~~text\n@@BRIDGE\ntool: read_file\npath: index.html\n@@END\n~~~";
   const ANNOUNCES = /\b(?:I.ll|I will|let me|I.m going to|I am going to|first,|next,|now,? I.ll|now I will|going to|starting with)/i;
   const MAX_NUDGES = 2;
   let nudges = 0, lastProse = "", lastProseChange = 0;
@@ -293,15 +307,62 @@
     if (processed.has(key)) return;
     markProcessed(key);
     const finished = /TASK COMPLETE/i.test(prose) || /\?\s*$/.test(prose) || prose.length < 20 || /^READY\b/i.test(prose);
-    if (finished || !ANNOUNCES.test(prose)) { nudges = 0; return; } // a real answer / question / done
+    // After a message from the bridge, a reply must have blocks or say TASK COMPLETE; otherwise it broke off.
+    const stalled = !finished && (expecting || ANNOUNCES.test(prose) || FOREIGN_CALL.test(prose));
+    expecting = false;
+    if (!stalled) { nudges = 0; return; } // a real answer / question / done
     if (!watching || !autoSend) { setStatus("reply had no action block"); return; }
     if (nudges >= MAX_NUDGES) {
       log("The LLM keeps describing steps without @@BRIDGE blocks - stopped nudging. Reply to it yourself.", "bad");
       return;
     }
     nudges++;
-    log(`Reply announced a step but had no @@BRIDGE block - asking the LLM to send it (${nudges}/${MAX_NUDGES}).`, "bad");
-    sendToChat(NUDGE_TEXT, true);
+    log(`Reply had no @@BRIDGE block - asking the LLM to send it (${nudges}/${MAX_NUDGES}).`, "bad");
+    sendToChat(FOREIGN_CALL.test(prose) ? FOREIGN_TEXT : NUDGE_TEXT, true);
+  }
+
+  // ------------------------------------------------------------------ no reply at all (outage)
+  // "Server is temporarily unavailable", a dropped connection, or a reply that stops while the model is
+  // still thinking: the bridge's message gets no answer. Wait until nothing on the page has changed for a
+  // while, then ask the LLM to continue. The waits get longer, so a longer outage is covered as well.
+  const QUIET_S = [30, 60, 120, 300, 300];
+  const REVIVE_TEXT = "[BRIDGE] No reply arrived after my last message (connection problem?). Continue the task from where it " +
+    "stopped: send the @@BRIDGE block(s) for the next step now. If the whole task is finished, reply with a short summary and the words TASK COMPLETE.";
+  let awaiting = null;    // set when the bridge sent a message: { path, reply (last reply before it), since, page }
+  let expecting = false;  // the next reply answers the bridge, not the user
+  let revivals = 0;
+  const replyText = (r = lastReply()) => (r ? r.el.innerText || "" : "").trim();
+
+  function reviveIfSilent(r) {
+    const now = Date.now();
+    if (awaiting.path !== location.pathname || replyText(r) !== awaiting.reply) { // answered, or another chat
+      awaiting = null;
+      revivals = 0;
+      setStatus(watching ? "watching" : "paused");
+      return;
+    }
+    const page = hash(document.body.textContent);
+    if (page !== awaiting.page || site.isGenerating() || !navigator.onLine) {
+      awaiting.page = page;
+      awaiting.since = now;
+      return;
+    }
+    if (!watching || !autoSend || boxText()) return; // the user is taking over
+    if (revivals >= QUIET_S.length) {
+      awaiting = null;
+      log("Still no reply - stopped asking. Send any message to go on when the site works again.", "bad");
+      setStatus("no reply from the LLM");
+      return;
+    }
+    const left = Math.ceil(QUIET_S[revivals] - (now - awaiting.since) / 1000);
+    if (left > 0) {
+      if (now - awaiting.since > 5000) setStatus(`no reply - asking again in ${left} s`);
+      return;
+    }
+    awaiting = null;
+    revivals++;
+    log(`No reply from the LLM - asking it to continue (${revivals}/${QUIET_S.length}).`, "bad");
+    sendToChat(REVIVE_TEXT, true);
   }
 
   // ------------------------------------------------------------------ cut-off replies
@@ -339,9 +400,7 @@
       setStatus("extension updated - refreshing when idle");
       const waitIdle = setInterval(() => {
         if (replaced()) { clearInterval(waitIdle); if (host.isConnected) host.remove(); return; }
-        const el = site.input();
-        const typed = el ? ((el.value !== undefined ? el.value : el.innerText) || "").trim() : "";
-        if (!typed && !site.isGenerating()) { clearInterval(waitIdle); location.reload(); }
+        if (!boxText() && !site.isGenerating()) { clearInterval(waitIdle); location.reload(); }
         else setStatus("extension updated - will refresh when the chat box is empty");
       }, 2000);
       return;
@@ -377,6 +436,7 @@
       if (prevCount > 1) { seedExisting(); return; }
     }
     const r = lastReply();
+    if (awaiting) reviveIfSilent(r);
     if (!r || !r.text) {
       if (r && !site.isGenerating()) { loops = 0; maybeNudge(r); } // no actions: finished, a question, or a stall
       return;
