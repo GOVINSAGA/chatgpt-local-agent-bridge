@@ -30,7 +30,7 @@ class BridgeTest(unittest.TestCase):
             d.mkdir(parents=True)
         self.patch(PROJECT_DIR=self.project, BRIDGE_WORKSPACE=self.bridge_ws,
                    CONFIG_PATH=root / "config.json", PUSH_DIR=self.project / ".bridge",
-                   JOBS={}, BACKGROUND={},
+                   JOBS={}, BACKGROUND={}, UNDO_NOTICES={},
                    CFG=dict(bridge.DEFAULT_CONFIG, token=TOKEN, workspace=str(self.ws), mode="auto",
                             workspaces={"bridge": str(self.bridge_ws), "app": str(self.ws)}))
         quiet = mock.patch("builtins.print")

@@ -32,7 +32,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -81,6 +81,9 @@ DEFAULT_CONFIG = {
     "backup_readonly": True,
     # commit + push the project when .bridge/push_request.json appears (uses your own git login)
     "push_requests": True,
+    # undo: how many jobs to keep backups for (0 = off), and the largest action to back up
+    "undo_keep": 50,
+    "undo_max_mb": 200,
     # commands matching any of these regexes are always refused, in every mode
     "blocked_patterns": [
         r"\bformat(\.com)?\s+[a-z]:",
@@ -652,9 +655,15 @@ def _try_formatters(p: Path, candidates: list[list[str]]) -> str | None:
     return None
 
 
+def _format_files(p: Path) -> list[Path]:
+    if p.is_file():
+        return [p]
+    return [f for f in p.rglob("*") if f.is_file() and not any(x in SKIP_DIRS for x in f.parts)]
+
+
 def t_format(a, body):
     p = resolve_path(a.get("path"), must_exist=True, write=True)
-    files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file() and not any(x in SKIP_DIRS for x in f.parts)]
+    files = _format_files(p)
     report = []
     py = sys.executable
     for f in files:
@@ -710,6 +719,298 @@ TOOLS = {
 }
 
 
+# --------------------------------------------------------------------------- undo
+#
+# Before a file tool runs, the current state of every path it may touch is saved in
+# .bridge/undo/<job>/ (outside the sandbox, git-ignored). Afterwards only the paths that really
+# changed are kept, together with a fingerprint of their new state. Undo walks a job backwards
+# and restores a path only if it still has that fingerprint, so the user's own edits are safe.
+# Changes made by commands (run, run_python, start) are unknown to the bridge and not covered.
+
+FILE_TOOLS = {"write_file", "append_file", "replace_in_file", "mkdir", "delete", "move", "copy", "format"}
+COMMAND_TOOLS = {"run", "run_python", "start"}
+UNDO_MAX_FILES = 20_000
+FILE_LOCK = threading.RLock()            # held while a file tool or an undo changes files
+UNDO_NOTICES: dict[str, list[str]] = {}  # workspace -> restored paths the LLM has not been told about
+
+
+class NotUndoable(Exception):
+    pass
+
+
+def undo_root() -> Path:
+    return PUSH_DIR / "undo"
+
+
+def undo_limit() -> int:
+    return int(float(CFG.get("undo_max_mb", 200)) * 1_000_000)
+
+
+def too_large() -> NotUndoable:
+    return NotUndoable(f"larger than {CFG.get('undo_max_mb', 200)} MB or {UNDO_MAX_FILES} files")
+
+
+def _is_link(p: Path) -> bool:
+    st = os.lstat(p)
+    junction = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT: a Windows folder link
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == junction
+
+
+def _tree(root: Path) -> list[Path]:
+    """root and everything below it, parents first."""
+    out, size = [root], root.stat().st_size if root.is_file() else 0
+    for folder, dirs, files in os.walk(root):
+        for name in dirs + files:
+            p = Path(folder) / name
+            if _is_link(p):
+                raise NotUndoable(f"contains a link ({p.name})")
+            out.append(p)
+            size += p.stat().st_size
+        if len(out) > UNDO_MAX_FILES:
+            break
+    if len(out) > UNDO_MAX_FILES or size > undo_limit():
+        raise too_large()
+    return out
+
+
+def touched_paths(tool: str, a: dict) -> list[Path]:
+    """Every path a file tool may create, change or remove, parents first."""
+    if tool in ("move", "copy"):
+        src = resolve_path(a.get("from") or a.get("src"), must_exist=True)
+        dst = resolve_path(a.get("to") or a.get("dst"), write=True)
+        if dst.is_dir() and (tool == "move" or src.is_file()):
+            dst = dst / src.name  # goes INTO an existing folder (copying a folder merges instead)
+        items = _tree(src)
+        paths = [dst / p.relative_to(src) for p in items] + (items if tool == "move" else [])
+    else:
+        p = resolve_path(a.get("path"), write=True)
+        paths = [p]
+        if tool == "format":
+            paths = _format_files(p)
+        elif tool == "delete" and p.is_dir():
+            if p == workspace() or (any(p.iterdir()) and not as_bool(a.get("recursive"))):
+                return []  # t_delete refuses this
+            paths = _tree(p)
+    new_parents = set()
+    for p in paths:
+        for parent in p.parents:
+            if parent in new_parents or parent.exists():
+                break
+            new_parents.add(parent)
+    return sorted(new_parents.union(paths), key=lambda p: len(p.parts))
+
+
+def path_state(p: Path) -> str | None:
+    """None (does not exist), "dir", or the hash of a file's content."""
+    if p.is_dir():
+        return "dir"
+    if not p.exists():
+        return None
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class UndoLog:
+    """The saved "before" states of one job. The folder is created on the first change."""
+
+    def __init__(self, job_id: str):
+        self.dir = undo_root() / f"{time.time_ns()}-{job_id}"
+        self.data = {"workspace": str(workspace()), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                     "commands": False, "notes": [], "steps": []}
+        self.enabled = int(CFG.get("undo_keep", 50)) > 0
+        self.blobs = 0
+
+    def run(self, action: dict, fn) -> str:
+        """Run a tool and record how to undo it. A backup problem never blocks the action."""
+        tool, args = action["tool"], action["args"]
+        if self.enabled and tool in COMMAND_TOOLS and not self.data["commands"]:
+            self.data["commands"] = True
+            self._save()
+        if not self.enabled or tool not in FILE_TOOLS:
+            return fn(args, action["body"])
+        with FILE_LOCK:
+            entries, problem, notes = [], "", len(self.data["notes"])
+            try:
+                self._before(tool, args, entries)
+            except ToolError:
+                pass  # bad path or arguments: the tool reports it
+            except (NotUndoable, OSError) as e:
+                problem = str(e)
+            try:
+                result = fn(args, action["body"])
+                if problem:
+                    self.data["notes"].append(f"{describe(action)}: {problem}")
+                return result
+            finally:
+                if problem:
+                    for e in entries:
+                        (self.dir / e.get("blob", "-")).unlink(missing_ok=True)
+                self._after([] if problem else entries, len(self.data["notes"]) > notes)
+
+    def _before(self, tool: str, args: dict, entries: list[dict]) -> None:
+        size = 0
+        for p in touched_paths(tool, args):
+            e = {"path": str(p), "before": path_state(p)}
+            if e["before"] not in (None, "dir"):
+                size += p.stat().st_size
+                if size > undo_limit():
+                    raise too_large()
+                self.dir.mkdir(parents=True, exist_ok=True)
+                e["blob"], e["mode"] = str(self.blobs), stat.S_IMODE(p.stat().st_mode)
+                self.blobs += 1
+                shutil.copyfile(p, self.dir / e["blob"])
+            entries.append(e)
+
+    def _after(self, entries: list[dict], noted: bool) -> None:
+        step = []
+        try:
+            for e in entries:
+                e["after"] = path_state(Path(e["path"]))
+                if e["after"] != e["before"]:
+                    step.append(e)
+                elif "blob" in e:
+                    (self.dir / e["blob"]).unlink()
+        except OSError as err:
+            self.data["notes"].append(f"could not check {rel(Path(e['path']))}: {err}")
+        if step:
+            self.data["steps"].append(step)
+        if step or noted:
+            self._save()
+        elif self.dir.exists() and not any(self.dir.iterdir()):
+            self.dir.rmdir()
+
+    def _save(self) -> None:
+        try:
+            save_undo(self.dir, self.data)
+        except OSError as e:
+            self.data["notes"].append(f"could not save the backup: {e}")
+
+
+def save_undo(folder: Path, data: dict) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "manifest.tmp"
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, folder / "manifest.json")
+    for old in sorted(undo_root().iterdir(), reverse=True)[int(CFG.get("undo_keep", 50)):]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def last_undo() -> tuple[Path, dict] | None:
+    """Newest recorded job of the active workspace."""
+    if not undo_root().is_dir():
+        return None
+    for folder in sorted(undo_root().iterdir(), reverse=True):
+        try:
+            data = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data["workspace"] == str(workspace()):
+            return folder, data
+    return None
+
+
+def undo_info() -> dict:
+    """What the Undo button would do next."""
+    last = last_undo()
+    if not last:
+        return {"available": False}
+    folder, data = last
+    paths = list(dict.fromkeys(rel(Path(e["path"])) for step in data["steps"] for e in step))
+    return {"available": True, "id": folder.name, "time": data["time"], "files": len(paths), "paths": paths[:20],
+            "commands": data["commands"], "notes": data["notes"]}
+
+
+def undo_job(undo_id: str) -> dict:
+    """Undo the newest job. undo_id must be the one undo_info() showed to the user."""
+    if any(j.status == "running" for j in list(JOBS.values())):
+        raise ToolError("a job is still running - wait for it (or reject its actions) before you undo")
+    with FILE_LOCK:
+        last = last_undo()
+        if not last or last[0].name != undo_id:
+            raise ToolError("there is a newer job now - click Undo again to see what it would undo")
+        folder, data = last
+        result = restore(folder, data)
+        if data["steps"]:  # some files were locked: keep those, so the user can try again
+            save_undo(folder, data)
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+        if result["restored"]:
+            UNDO_NOTICES.setdefault(data["workspace"], []).extend(result["restored"])
+    print(f"[bridge] undo: {len(result['restored'])} restored, {len(result['skipped'])} skipped, "
+          f"{len(result['failed'])} failed")
+    return result
+
+
+def restore(folder: Path, data: dict) -> dict:
+    """Put back every path of a job, last step first. Leaves only failed entries in data["steps"]."""
+    status: dict[str, str] = {}  # path -> restored | skipped | failed
+    left = []
+
+    def attempt(e: dict, action) -> None:
+        try:
+            status[e["path"]] = action(Path(e["path"]), e) or status.get(e["path"], "")
+        except OSError as err:
+            print(f"[bridge] undo: {e['path']}: {err}")
+            status[e["path"]] = "failed"
+
+    def check(p: Path, e: dict) -> str:
+        now = path_state(p)
+        if now == e["before"]:
+            return ""
+        if now != e["after"]:
+            return "skipped"  # changed since the job: the user's version wins
+        todo.append(e)
+        return ""
+
+    def remove(p: Path, e: dict) -> str:
+        if e["after"] != "dir":
+            make_writable(p)
+            p.unlink()
+        elif any(p.iterdir()):
+            return "skipped"  # a new folder that now holds other files
+        else:
+            p.rmdir()
+        return "restored"
+
+    def put_back(p: Path, e: dict) -> str:
+        if e["before"] == "dir":
+            p.mkdir(parents=True, exist_ok=True)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(f"{p.name}.undo-tmp")  # swap in one step: never a half-written file
+            try:
+                shutil.copyfile(folder / e["blob"], tmp)
+                if p.exists():
+                    make_writable(p)
+                os.replace(tmp, p)
+            finally:
+                tmp.unlink(missing_ok=True)
+            os.chmod(p, e["mode"])
+        return "restored"
+
+    for step in reversed(data["steps"]):
+        todo: list[dict] = []
+
+        def open_entries(entries):
+            return [e for e in entries if status.get(e["path"]) not in ("skipped", "failed")]
+
+        for e in open_entries(step):
+            attempt(e, check)
+        for e in reversed(open_entries(todo)):  # children before their folder
+            if e["after"] and (not e["before"] or "dir" in (e["before"], e["after"])):
+                attempt(e, remove)
+        for e in open_entries(todo):            # folders before their children
+            if e["before"]:
+                attempt(e, put_back)
+        left.insert(0, [e for e in step if status.get(e["path"]) == "failed"])
+    data["steps"] = [step for step in left if step]
+    names = {s: [rel(Path(p)) for p, v in status.items() if v == s] for s in ("restored", "skipped", "failed")}
+    return {**names, "commands": data["commands"], "notes": data["notes"]}
+
+
 # --------------------------------------------------------------------------- jobs
 
 def needs_approval(tool: str) -> bool:
@@ -746,6 +1047,7 @@ class Job:
         self.event = threading.Event()
         self.created = time.time()
         self.report = ""
+        self.undo = UndoLog(self.id)
 
     def public(self) -> dict:
         d = {
@@ -754,6 +1056,7 @@ class Job:
             "total": len(self.actions),
             "results": self.results,
             "pending": None,
+            "undo_notes": self.undo.data["notes"],
         }
         if self.pending is not None:
             a = self.actions[self.pending]
@@ -799,7 +1102,7 @@ class Job:
                     self.results.append(entry)
                     continue
             try:
-                entry["output"] = fn(a["args"], a["body"]) or "ok"
+                entry["output"] = self.undo.run(a, fn) or "ok"
                 entry["ok"] = True
             except ToolError as e:
                 entry["output"] = str(e)
@@ -813,6 +1116,11 @@ class Job:
 
 def build_report(job: Job) -> str:
     lines = [f"[BRIDGE RESULTS] {len(job.results)} action(s), mode={CFG['mode']}"]
+    undone = UNDO_NOTICES.pop(job.undo.data["workspace"], None)
+    if undone:
+        more = f" and {len(undone) - 20} more" if len(undone) > 20 else ""
+        lines.append("NOTE: the user pressed Undo since your last results. These paths are back to their earlier state, "
+                     f"read them again before you change them: {', '.join(undone[:20])}{more}")
     for r in job.results:
         state = "OK" if r["ok"] else ("REJECTED" if r.get("rejected") else "ERROR")
         lines.append(f"--- #{r['index'] + 1} {r['summary']} -> {state}")
@@ -1153,6 +1461,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, extension_version())
         if url.path == "/prompt":
             return self._send(200, {"prompt": system_prompt()})
+        if url.path == "/undo":
+            return self._send(200, undo_info())
         if url.path == "/job":
             jid = parse_qs(url.query).get("id", [""])[0]
             job = JOBS.get(jid)
@@ -1185,6 +1495,12 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=job.run, daemon=True).start()
             print(f"[bridge] job {job.id}: {len(actions)} action(s), mode={CFG['mode']}")
             return self._send(200, {"job_id": job.id, "count": len(actions)})
+
+        if url.path == "/undo":
+            try:
+                return self._send(200, undo_job(str(data.get("id", ""))))
+            except ToolError as e:
+                return self._send(409, {"error": str(e)})
 
         if url.path == "/approve":
             job = JOBS.get(data.get("job_id", ""))
@@ -1319,6 +1635,7 @@ def main():
     finally:
         srv.server_close()
     if RESTART_REQUESTED.is_set():
+        FILE_LOCK.acquire(timeout=60)  # let an undo finish first
         sys.exit(RESTART_EXIT_CODE)
 
 

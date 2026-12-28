@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | see git log |
+| 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | see git log |
+| 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | `4ddcc4a`, `9f5edc1` |
 | 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | `3c5eff5` |
 | 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | `bbfee51` |
 | 0.7.0 | 2026-12-09 | Project workspaces: the LLM works in your VS Code projects | `670fe5f` |
@@ -38,6 +39,21 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.9.0 - Undo the last job
+**Problem.** The LLM works in real projects, in automatic mode without asking. A bad overwrite or delete
+could only be repaired with git - if the file was committed.
+**Change.**
+- Before a file tool runs, the server saves the current state of every path it may touch in
+  `.bridge/undo/<job>/`; afterwards it keeps only what really changed, with a hash of the new content.
+- **Undo last job** in the panel (`GET`/`POST /undo`): the first click shows what would be undone, the
+  second does it. Repeat to step further back; each project has its own history (last 50 jobs).
+- A file is restored only if it still has the content the job gave it. Anything the user edited since is
+  skipped and listed; a locked file can be retried.
+- Undo is not an LLM tool. The next results tell the model which files went back.
+- Not covered: changes made by commands. The panel says so when a job ran any.
+**Why it's better.** Automatic mode has a safety net that works in any folder, with or without git, and
+never costs the user their own edits. 33 tests cover it, plus a run with the real extension in Chromium.
 
 ## 0.8.1 - Fix: edits changed every line ending in a file
 **Problem.** On Windows, `replace_in_file` and the JSON formatter read files as text and wrote them back

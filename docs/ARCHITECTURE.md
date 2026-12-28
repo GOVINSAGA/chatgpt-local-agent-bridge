@@ -185,9 +185,10 @@ on any machine with Python 3.9+, no `pip install`.
 | Parsing | `parse_blocks()` - regex over `@@BRIDGE … @@END`, header/body split |
 | Paths & safety | `resolve_path()` (sandbox + read-only check), `protected_paths()`, `check_blocked()` |
 | Execution | `t_*` tool functions, `run_process()` (output to temp files, timeout kills the whole process tree, UTF-8, trimming), `t_start()` background processes with log files, `pick_shell()` |
+| Undo | `touched_paths()`, `class UndoLog` (records each file tool), `undo_info()`, `undo_job()`, `restore()` |
 | Jobs | `class Job` - runs actions in a thread, pauses on `threading.Event` for approvals |
 | Reporting | `build_report()` - the text pasted back into the chat |
-| HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/ext-version` |
+| HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/undo`, `/ext-version` |
 | Prompt | `system_prompt()` - fills in OS, shell, workspace, sandbox state and the live folder tree |
 | Background threads | `watch_own_code()`, `watch_project()` + `sync_backup()`, `watch_push_requests()` |
 
@@ -207,6 +208,22 @@ every action `OK / ERROR / REJECTED`, trims long output (head + tail, 6,000 char
 instruction for the next step. Errors are written so the model can fix itself (e.g. *"FIND text
 appears 3 times; make it unique or add `all: true`"*).
 
+### 5.3 Undo
+Every file tool runs through `UndoLog.run()`:
+
+1. **Before:** `touched_paths()` lists every path the tool may create, change or remove (including new parent
+   folders); files are copied to `.bridge/undo/<job>/`, outside the sandbox and git-ignored.
+2. **After** (also when the tool failed halfway): only paths whose state really changed are kept in
+   `manifest.json`, with the hash of their new content.
+3. **Undo** walks the steps backwards. A path is restored only if it still has that hash; otherwise the user
+   changed it since, and their version wins. Files are swapped in with `os.replace`, and entries that failed
+   (file in use) stay recorded for another try.
+
+*Why copies and not git?* It works in any folder, includes ignored files and never touches the project's
+repository. The price: changes made by commands are invisible to it, so the panel says when a job ran any.
+A backup problem never blocks an action; the action is reported as not undoable instead. Undo is
+deliberately not a tool: only the user can trigger it, and the next report tells the LLM what went back.
+
 ---
 
 ## 6. Security model
@@ -222,6 +239,7 @@ layered, and each layer assumes the others can fail.
 | LLM wanders around the disk | **Sandbox**: every path is resolved (including `..` and symlinks) and must stay inside `workspace/` |
 | LLM breaks the bridge it depends on | Real code is outside the sandbox; the in-workspace copy is a **read-only mirror** (server-side refusal + read-only file flag + re-sync heals manual tampering) |
 | Destructive commands | `blocked_patterns` (format, `rm -rf /`, diskpart, shutdown …) refused in every mode |
+| Bad overwrite or delete | **Undo** of the last jobs' file changes; backups are outside the sandbox |
 | Runaway loops | Max 30 automatic rounds, then the panel pauses itself |
 | Hanging processes | Per-command timeout that stops the whole process tree; output captured via files so background children can't hold a job open; `stdin` closed; servers go through `start` |
 | Prompt injection (a web page or file tells the LLM to do harm) | **Manual mode**: the human sees every change before it runs |
@@ -301,7 +319,7 @@ flowchart TD
 
 | Level | What was tested |
 |---|---|
-| Server, automated (`tests/`, `python -m unittest discover -s tests`) | Parser variants; sandbox and read-only mirror; blocked commands; file tools; timeouts and background children; approvals; token, pairing and Host checks over real HTTP |
+| Server, automated (`tests/`, `python -m unittest discover -s tests`) | Parser variants; sandbox and read-only mirror; blocked commands; file tools; timeouts and background children; approvals; undo of every file tool, user-edit conflicts and retries; token, pairing and Host checks over real HTTP |
 | Server, by hand during development | Every tool; parser edge cases (code containing ```` ``` ````, indentation); sandbox escape (`../`); blocked commands; approve / reject / approve-all / reject-all; read-only backup refusals; mirror add/update/delete; pairing refusals (no origin, web origin, DNS rebinding, second extension); push mailbox against a real git remote (normal, secret staged, empty message) |
 | Extension end-to-end | Headless Chromium with the real extension and a mock chat page: streaming detection, old-reply protection, approval cards, auto-send, automatic pairing (no token / wrong token), hot-swap of `content.js`, server self-restart |
 | Live sites | Real ChatGPT and DeepSeek sessions running multi-step tasks (create, run, edit with `replace_in_file`, format, delete) until `TASK COMPLETE` |
@@ -348,7 +366,7 @@ any model, survives Markdown rendering, and keeps every action visible in the tr
 ## 11. Limitations and roadmap
 
 - Site selectors need maintenance when chat websites change (contained to the adapters).
-- No undo → planned: automatic backup of a file before it is overwritten.
+- Undo covers the file tools, not what commands change; there is no redo.
 - Gemini / Qwen / Mistral / Grok adapters are untested guesses.
 - Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, history of past jobs.
 

@@ -12,6 +12,8 @@ const ROUTES = {
   execute:   (p) => ["POST", "/execute", p],
   job:       (p) => ["GET",  "/job?id=" + encodeURIComponent(p.id)],
   approve:   (p) => ["POST", "/approve", p],
+  undoInfo:  (p) => ["GET",  "/undo"],
+  undo:      (p) => ["POST", "/undo", p],
 };
 
 const base = (url) => url.replace(/\/+$/, "");

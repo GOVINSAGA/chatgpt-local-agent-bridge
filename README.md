@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.8.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.9.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -49,6 +49,20 @@ Always on, in both modes:
 
 Panel switches: **Watch** = detect and run new replies automatically (off = use *Run last reply*).
 **Auto-send results** = press Send for you (off = results are only typed into the box).
+
+## Undo
+
+**Undo last job** in the panel puts back the files that the last reply changed. The first click shows what
+would be undone, the second does it. Click again to step further back, job by job.
+
+- Covers everything done with the file tools: write, append, replace, delete, move, copy, mkdir, format.
+- Does **not** cover files changed by commands (`run`, `run_python`, `start`) - the bridge can't know what a
+  command touches. The panel says when a job ran commands; use git for those.
+- Files you edited after the job are never overwritten: undo skips them and lists them.
+- The LLM can't press Undo. It is told in its next results which files went back, so it reads them again.
+- Backups live in `.bridge/undo/` (git-ignored, outside the sandbox), for the last 50 jobs. An action that
+  touches more than 200 MB or 20,000 files, or a folder containing links, still runs but is reported as
+  not undoable. There is no redo.
 
 ## Automatic updates (no manual reloads)
 
@@ -138,6 +152,8 @@ print("hello")
 | `shell` | `auto` | `auto`, `powershell`, `pwsh`, `cmd`, `bash` |
 | `command_timeout` | `120` | seconds per command |
 | `max_output_chars` | `6000` | output is trimmed so it fits in the chat |
+| `undo_keep` | `50` | how many jobs keep their undo backup (`0` = undo off) |
+| `undo_max_mb` | `200` | largest action that is backed up for undo |
 | `port` | `8765` | change it in the extension popup too |
 
 Restart the server after editing the file (the panel's Mode/Sandbox switches apply instantly).
@@ -152,7 +168,8 @@ then click the reload icon on `chrome://extensions` and refresh the chat tab.
 ## Adding a new tool
 
 Write a function `def t_mytool(a, body): ... return "text result"` in `bridge_server.py`,
-add it to `TOOLS` (and to `READ_TOOLS` if it changes nothing), and describe it in
+add it to `TOOLS` (and to `READ_TOOLS` if it changes nothing, or to `FILE_TOOLS` and `touched_paths()` if it
+changes files, so it can be undone), and describe it in
 `server/system_prompt.md` so the LLM knows it exists.
 
 ## Running the tests

@@ -237,6 +237,7 @@
       hideApproval();
       const ok = job.results.filter((x) => x.ok).length;
       log(`Done: ${ok}/${job.total} succeeded.`, ok === job.total ? "ok" : "bad");
+      (job.undo_notes || []).forEach((n) => log("Not undoable - " + n, "bad"));
       if (!manual) loops++;
       if (loops >= MAX_AUTO_LOOPS) {
         watching = false; store.set("watching", false); syncControls();
@@ -387,6 +388,7 @@
       <div class="row">
         <button id="setup">Insert setup prompt</button>
         <button id="run">Run last reply</button>
+        <button id="undo" title="Put back the files changed by the last job of this project (not by commands it ran)">Undo last job</button>
         <label><input type="checkbox" id="sandbox"> Sandbox</label>
       </div>
       <div class="row">
@@ -534,6 +536,38 @@
     if (!r || !r.text) return log("Last reply has no @@BRIDGE blocks.");
     loops = 0;
     runReply(r, { manual: true });
+  };
+
+  // Undo takes two clicks: the first shows what would be undone, the second does it.
+  let undoArmed = null, undoTimer = null;
+  function armUndo(info) {
+    clearTimeout(undoTimer);
+    undoArmed = info;
+    $("undo").textContent = !info ? "Undo last job" : info.files ? `Click again: undo ${info.files} path(s)` : "Click again: skip this job";
+    $("undo").className = info ? "no" : "";
+    if (info) undoTimer = setTimeout(() => armUndo(null), 8000);
+  }
+  const undoError = (e) => log(/unknown request/.test(e) ? "Undo needs the updated extension - click the reload icon of LLM Web Bridge on chrome://extensions once." : e, "bad");
+  $("undo").onclick = async () => {
+    if (busy) return log("A job is still running - undo when it is done.", "bad");
+    const armed = undoArmed;
+    armUndo(null);
+    if (!armed) {
+      const info = await bg("undoInfo");
+      if (info.error) return undoError(info.error);
+      if (!info.available) return log("Nothing to undo in this project.");
+      const more = info.files > info.paths.length ? ` and ${info.files - info.paths.length} more` : "";
+      log(info.files ? `Last job (${info.time}) changed: ${info.paths.join(", ")}${more}` : `Last job (${info.time}) has no file changes that can be undone.`);
+      if (info.commands) log("It also ran commands - whatever those changed can't be undone.", "bad");
+      info.notes.forEach((n) => log("Not undoable - " + n, "bad"));
+      return armUndo(info);
+    }
+    const r = await bg("undo", { id: armed.id });
+    if (r.error) return undoError(r.error);
+    if (r.restored.length) log(`Undone: ${r.restored.length} path(s) restored.`, "ok");
+    if (r.skipped.length) log(`Kept your version (changed since the job): ${r.skipped.join(", ")}`, "bad");
+    if (r.failed.length) log(`Could not restore (file in use?): ${r.failed.join(", ")}. Close it and click Undo again.`, "bad");
+    if (!r.restored.length && !r.skipped.length && !r.failed.length) log("Nothing had to be restored. Click Undo again for the job before it.");
   };
 
   async function refreshServer() {
