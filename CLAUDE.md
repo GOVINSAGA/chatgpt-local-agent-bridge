@@ -55,6 +55,7 @@ workaround for a chat session without git access).
 - Long results become a ChatGPT "pasted text" attachment: always verify that Send actually sent.
 - Models write `content: |` instead of `---`; the parser accepts it. Empty writes are refused, never "OK".
 - Models sometimes announce a step without a block -> the panel nudges (max 2).
+- Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload.
 - Command output must go to temp files, not pipes: background children (dev servers) inherit pipes and

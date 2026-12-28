@@ -141,6 +141,10 @@ action block, so nothing runs and the loop stalls. When a finished reply has no 
 ("I'll / let me / first, …"), isn't a question and isn't `TASK COMPLETE`, the panel sends one short nudge
 asking for the block (at most two in a row, never for replies that were already on the page).
 
+**Cut-off replies.** A long file can hit the site's length limit, so the reply finishes without its last
+`@@END`. Half a block must never run (it could save half a file). If a finished reply stays incomplete for
+8 s, the panel says so and asks for the blocks again in smaller parts, at most two times in a row.
+
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
 marked as seen and never executed.

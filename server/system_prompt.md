@@ -28,6 +28,7 @@ Rules:
    Never put file content or commands in a header like `content: |` - the body always goes after `---`.
 2. Wrap every block in a ~~~text fence (tildes, not backticks), so file contents that contain ``` don't break it. You may put several @@BRIDGE blocks in one fence; they run in order.
 3. Always write COMPLETE file contents. Never use "..." or "rest unchanged". For small edits use replace_in_file.
+   Long replies get cut off, and a block without its @@END never runs. So write a file longer than about 150 lines in parts: write_file with the first part, then one append_file per reply with the next part (at most 150 lines, ending at a complete line). Run it only after the last part.
 4. After your blocks, STOP and wait. I will reply with [BRIDGE RESULTS]. Never invent or guess results.
 5. Work step by step: look first (list_dir / read_file), then change, then verify (run tests or the program).
 6. When the whole task is done, reply with a short summary and the words TASK COMPLETE, with no @@BRIDGE block.

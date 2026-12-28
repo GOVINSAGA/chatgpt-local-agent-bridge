@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.9.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.9.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -188,6 +188,7 @@ touch your config, your workspace or a running server.
 - **Changed extension files not taking effect** – `content.js` swaps in by itself within a few seconds; for `background.js`/`manifest.json` click the reload icon on `chrome://extensions`.
 - **Reply not detected** – click *Run last reply*; if that also finds nothing, the site's
   selectors need updating (see above).
+- **"Reply was cut off before @@END"** – the reply hit the site's length limit, so nothing in it ran. The panel asks the LLM for smaller parts by itself (twice at most; not when *Watch* or *Auto-send* is off).
 - **Results typed but not sent** – the site's send button changed; turn off *Auto-send* and press Send yourself, or update `sendButton` in the adapter.
 - **LLM writes blocks outside a code block** – remind it: "always wrap @@BRIDGE blocks in a ~~~text fence".
 

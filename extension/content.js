@@ -210,7 +210,7 @@
   async function runReply(r, { manual = false } = {}) {
     if (busy) return;
     busy = true;
-    nudges = 0;
+    nudges = cutOffs = 0;
     markProcessed(keyFor(r));
     setStatus("running");
     try {
@@ -290,6 +290,27 @@
     sendToChat(NUDGE_TEXT, true);
   }
 
+  // ------------------------------------------------------------------ cut-off replies
+  // A long file can hit the site's reply limit: the reply is finished, but its last @@END never
+  // comes. Running half a block could save half a file, so nothing runs; ask for smaller parts.
+  const CUT_OFF_TEXT = "[BRIDGE] Your last reply ended before its closing @@END (probably cut off by the length limit), so NOTHING in it ran. " +
+    "Do not continue where it stopped: send the blocks again. Write a long file in parts: one write_file block with at most " +
+    "150 lines, then stop and wait for the results; then add one append_file block per reply, each at most 150 lines and " +
+    "ending at a complete line. Run or test the file only after its last part.";
+  const CUT_OFF_MS = 8000; // longer than STABLE_MS: a slow stream must not look like a cut-off
+  const MAX_CUT_OFFS = 2;
+  let cutOffs = 0;
+
+  function handleCutOff(r) {
+    markProcessed(keyFor(r)); // if the reply does grow after all, its key changes and it runs normally
+    const ask = watching && autoSend && cutOffs < MAX_CUT_OFFS;
+    log("Reply was cut off before @@END - nothing in it ran. " + (ask
+      ? `Asking the LLM to send it in smaller parts (${++cutOffs}/${MAX_CUT_OFFS}).`
+      : "Ask the LLM to send it again in smaller parts."), "bad");
+    if (ask) sendToChat(CUT_OFF_TEXT, true);
+    else setStatus("reply was cut off");
+  }
+
   let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
   function tick() {
     if (!alive()) {
@@ -340,7 +361,11 @@
     }
     if (processed.has(keyFor(r))) return;
     if (r.text !== lastText) { lastText = r.text; lastChange = Date.now(); return; }
-    if (Date.now() - lastChange < STABLE_MS || site.isGenerating() || !isComplete(r.text)) return;
+    if (Date.now() - lastChange < STABLE_MS || site.isGenerating()) return;
+    if (!isComplete(r.text)) {
+      if (Date.now() - lastChange >= CUT_OFF_MS) handleCutOff(r);
+      return;
+    }
     if (!watching) { setStatus("reply waiting - press Run"); return; }
     runReply(r);
   }

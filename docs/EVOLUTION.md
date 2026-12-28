@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | see git log |
+| 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | see git log |
+| 0.9.0 | 2026-12-28 | Undo: put back what the last job changed | `2fc33bb` |
 | 0.8.1 | 2026-12-28 | Fix: edits changed every line ending in a file; automated server tests | `4ddcc4a`, `9f5edc1` |
 | 0.8.0 | 2026-12-24 | Background programs (dev servers) + fix for jobs that hung forever | `3c5eff5` |
 | 0.7.1 | 2026-12-23 | Fix: loop stalls when the LLM only announces a step | `bbfee51` |
@@ -39,6 +40,18 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.9.1 - Fix: loop stalls when a long reply is cut off
+Found in real use: ChatGPT wrote a large script in one reply and stopped mid-line at `static =`.
+**Problem.** The closing `@@END` never came. The panel rightly refused to run half a block, but it said
+nothing and kept showing "watching", so the loop looked frozen.
+**Change.**
+- `content.js`: a reply that is finished, unchanged for 8 s and still missing an `@@END` is reported as cut off.
+  The panel asks the LLM to send it again in parts (`write_file`, then `append_file`), at most two times in a
+  row. Nothing from the cut-off reply runs, and replies already on the page are left alone.
+- Setup prompt rule 3: write files longer than about 150 lines in parts from the start.
+**Why it's better.** Large files no longer freeze the loop, and a half-written file is still never saved.
+Checked with the real extension in Chromium: slow streaming, repeated cut-offs and recovery.
 
 ## 0.9.0 - Undo the last job
 **Problem.** The LLM works in real projects, in automatic mode without asking. A bad overwrite or delete
