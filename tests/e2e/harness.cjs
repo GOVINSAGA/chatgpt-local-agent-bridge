@@ -134,7 +134,14 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
       server.kill();
       await gone;
     }
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // a program started by a test can hold its folder for a while after the server is gone
+    for (let i = 0; fs.existsSync(tmp); i++) {
+      try { fs.rmSync(tmp, { recursive: true, force: true }); }
+      catch (e) {
+        if (i === 60) return console.log(`NOTE  could not remove ${tmp}: ${e.message}`);
+        await sleep(500);
+      }
+    }
   };
   try {
     fs.mkdirSync(ws, { recursive: true });
@@ -156,8 +163,17 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
     const port = await freePort();
     fs.writeFileSync(path.join(bridge, "config.json"), JSON.stringify({
       port, mode, workspace: ws, workspaces, backup_sync: false, push_requests: false, auto_restart: false }));
-    server = spawn(PYTHON, [path.join(bridge, "bridge_server.py")], { stdio: "ignore" });
-    server.on("error", () => {});
+    const startServer = () => {
+      server = spawn(PYTHON, [path.join(bridge, "bridge_server.py")], { stdio: "ignore" });
+      server.on("error", () => {});
+    };
+    startServer();
+    const restartServer = async () => {
+      const gone = new Promise((r) => server.once("exit", r));
+      server.kill();
+      await gone;
+      startServer();
+    };
 
     let target;
     for (let attempt = 1; !target; attempt++) { // Chromium sometimes hangs while many of them start
@@ -175,6 +191,11 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
       }
     }
     const worker = await target.worker();
+    // the worker can be reached a moment before Chromium gives it the extension functions
+    for (let i = 0; !(await worker.evaluate(() => !!(globalThis.chrome && chrome.storage))); i++) {
+      if (i === 100) throw new Error("the extension's background script did not start");
+      await sleep(100);
+    }
     await worker.evaluate((url) => chrome.storage.local.set({ serverUrl: url, token: "" }), `http://127.0.0.1:${port}`);
     // one tab with a chat site; every tab uses the same server
     const openTab = async (site) => {
@@ -197,7 +218,7 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
         throw new Error(`timed out: ${what}\npanel log:\n${await inPanel("log")}`);
       };
       const chat = {
-        ws, ext, page, until, close, openTab, workspaces,
+        ws, ext, page, until, close, openTab, workspaces, restartServer,
         file: (name) => path.join(ws, name),
         read: (name) => fs.readFileSync(path.join(ws, name), "utf8"),
         exists: (name) => fs.existsSync(path.join(ws, name)),

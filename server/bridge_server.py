@@ -33,7 +33,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -1102,7 +1102,7 @@ class Job:
             a = self.actions[self.pending]
             d["pending"] = {"index": self.pending, "tool": a["tool"], "args": a["args"],
                             "body": a["body"][:4000], "body_len": len(a["body"])}
-        if self.status == "done":
+        if self.report:
             d["report"] = self.report
         return d
 
@@ -1138,6 +1138,7 @@ class Job:
             except OSError as e:  # the history is a help, never a reason to lose the results
                 print(f"[bridge] could not write the project history: {e}")
             self.report = build_report(self, reminder)
+        save_results(self)  # before "done": the server may restart as soon as no job is running
         self.status = "done"
 
     def run_actions(self):
@@ -1287,6 +1288,34 @@ def build_report(job: Job, reminder: str = "") -> str:
 
 
 JOBS: dict[str, Job] = {}
+RESULTS_KEEP = 20
+
+
+def results_dir() -> Path:
+    return PUSH_DIR / "results"
+
+
+def save_results(job: Job) -> None:
+    """Keep the results on disk: a restart must not lose them before the chat has fetched them."""
+    try:
+        results_dir().mkdir(parents=True, exist_ok=True)
+        path = results_dir() / f"{job.id}.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(job.public() | {"status": "done"}), encoding="utf-8")
+        os.replace(tmp, path)
+        for old in sorted(results_dir().glob("*.json"), key=lambda f: f.stat().st_mtime_ns)[:-RESULTS_KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError as e:
+        print(f"[bridge] could not save the results of job {job.id}: {e}")
+
+
+def saved_results(jid: str) -> dict | None:
+    if not re.fullmatch(r"[0-9a-f]{10}", jid):
+        return None
+    try:
+        return json.loads((results_dir() / f"{jid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def cleanup_jobs():
@@ -1639,7 +1668,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/job":
             jid = query.get("id", [""])[0]
             job = JOBS.get(jid)
-            return self._send(200, job.public()) if job else self._send(404, {"error": "no such job"})
+            found = job.public() if job else saved_results(jid)
+            return self._send(200, found) if found else self._send(404, {"error": "no such job"})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):

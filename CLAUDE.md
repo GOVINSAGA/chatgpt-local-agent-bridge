@@ -65,6 +65,8 @@ workaround for a chat session without git access).
   request from `content.js` carries `project`; an unknown project is an error, never a fallback.
 - A full ChatGPT chat shows `form aside[role="status"]` ("Context window full"); Send looks active but the text stays in the
   box. Only a message that could not be sent starts a handover, never the notice alone (old chats get opened to read).
+- Saving `content.js` or `bridge_server.py` here updates the user's live tabs and server at once. Test in a copy, and install
+  only while no job is running.
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension

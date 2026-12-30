@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.12.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.12.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -235,6 +235,8 @@ the result. A mock page can't show that a chat site changed its HTML - try the r
 - **The chat site has an outage** ("Server is temporarily unavailable", a reply that stops while thinking) – the
   panel asks the LLM to continue after 30 s without any change, then after 1, 2, 5 and 5 minutes. It never does
   so while you have text in the chat box. To stop it, turn off *Watch*.
+- **The page was refreshed, or the bridge updated, while a step was running** – the panel goes on with that step and sends
+  its results. If the server itself was stopped, it tells the LLM to check what was done.
 - **Results typed but not sent** – the site's send button changed; turn off *Auto-send* and press Send yourself, or update `sendButton` in the adapter.
 - **LLM writes blocks outside a code block** – remind it: "always wrap @@BRIDGE blocks in a ~~~text fence".
 

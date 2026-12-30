@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.12.0 | 2026-12-30 | Long tasks run alone, stuck ones pause: limits on repeated failures | see git log |
+| 0.12.1 | 2026-12-30 | Fix: results lost when the page or server restarted during a long step | see git log |
+| 0.12.0 | 2026-12-30 | Long tasks run alone, stuck ones pause: limits on repeated failures | `8ff26d1` |
 | 0.11.0 | 2026-12-30 | A full chat continues in a new one: project notes, job log, handover | `4764e70` |
 | 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | `f6fad7c` |
 | 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | `2d53ef3` |
@@ -46,6 +47,15 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.12.1 - Results survive refreshes, updates and restarts
+Found in real use: a six-minute video render finished, and the server restarted for an update one second later. The
+chat never got the result and waited forever.
+**Problem.** Results existed only in the server's memory and in the page that waited for them.
+**Change.** The tab remembers its running job and goes on with it after a refresh or an update of the panel. The server
+saves results to disk before it reports a job as done. While the server is away the panel waits up to 5 minutes. If the
+server stopped in the middle of a step, the LLM is told to check the files first.
+**Why it's better.** A long step can't end in silence any more.
 
 ## 0.12.0 - Long tasks run alone, stuck ones pause
 **Problem.** The bridge paused after 30 rounds, often before a chat was full, so a long task stopped as soon as the

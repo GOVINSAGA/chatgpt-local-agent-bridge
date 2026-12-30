@@ -163,6 +163,11 @@ there. The same tab is used on purpose: two chats must not work on one task. A c
 *trusted* events (a real key press or click on Send), which the extension can't produce itself, so a runaway
 task ends after ten moves. If a site gives the new chat its address without a click by the user, it is the same chat.
 
+**Interrupted steps.** A step can outlive the page and the script that started it. The tab keeps the job's id in
+`sessionStorage` until its results are in, and a new copy of the panel goes on waiting (`resumeJob()`). The server
+writes finished results to `.bridge/results/` *before* it reports the job as done, because it may restart right after.
+If a job is unknown, the server stopped in the middle: the LLM is told that the step may be half done.
+
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
 marked as seen and never executed. (From an empty page, several replies appearing at once mean an old chat.)
@@ -212,7 +217,7 @@ on any machine with Python 3.9+, no `pip install`.
 | Projects | `use_project()`, `workspace()`, `project_path()` - the project of the current thread |
 | Jobs | `class Job` - runs actions in a thread, pauses on `threading.Event` for approvals |
 | History, handover | `log_job()`, `notes_reminder()`, `handover_prompt()` - what a new chat needs to go on |
-| Reporting | `build_report()` - the text pasted back into the chat |
+| Reporting | `build_report()` - the text pasted back into the chat; `save_results()` keeps the last 20 on disk |
 | HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/undo`, `/handover`, `/ext-version` |
 | Prompt | `system_prompt()` - fills in OS, shell, workspace, sandbox state and the live folder tree |
 | Background threads | `watch_own_code()`, `watch_project()` + `sync_backup()`, `watch_push_requests()` |

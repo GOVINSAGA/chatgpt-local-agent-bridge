@@ -8,6 +8,10 @@ const { source, testSource } = require("./sample_project.cjs");
 
 const cutOff = (name) => `${block("write_file", { path: `${name}-1.txt` }, "x")}\n@@BRIDGE\ntool: write_file\npath: ${name}-2.txt\n---\nstatic =`;
 
+// notes that it ran, works for a while, then prints that it finished
+const slowStep = (name, seconds = 6) => block("run_python", {}, ["import time", `with open("${name}.txt", "a") as f:`,
+  '    f.write("ran")', `time.sleep(${seconds})`, `print("finished ${name}")`].join("\n"));
+
 const scenarios = {
   async "undo takes two clicks and restores the files"(chat) {
     fs.writeFileSync(chat.file("a.txt"), "original\n");
@@ -250,6 +254,46 @@ const scenarios = {
     await chat.reply(block("mkdir", { path: "a6" }));
     await sleep(5000);
     assert.equal(chat.exists("a6"), false);
+  },
+
+  async "results arrive when the page is refreshed during a step"(chat) {
+    await chat.load("READY", "https://chatgpt.com/c/0123456789abcdef");
+    await chat.reply(slowStep("refreshed"));
+    await chat.until("the step to start", () => chat.exists("refreshed.txt"));
+    await chat.page.reload();
+    const report = await chat.until("the results", async () => (await chat.sent())[0], 30000);
+    assert.match(report, /BRIDGE RESULTS[\s\S]*finished refreshed/);
+    await sleep(5000);
+    assert.equal((await chat.sent()).length, 1);
+    assert.equal(chat.read("refreshed.txt"), "ran");
+    assert.match(await chat.answer(block("mkdir", { path: "next" })), /-> OK/);
+  },
+
+  async "results arrive when the panel is updated during a step"(chat) {
+    await chat.load();
+    await sleep(6000); // the extension notes the current files on its first check
+    const other = await chat.openTab("chatgpt"); // a busy panel doesn't look for updates, another tab does
+    await other.load();
+    await chat.reply(slowStep("updated", 12));
+    await chat.until("the step to start", () => chat.exists("updated.txt"));
+    const script = `${chat.ext}/content.js`;
+    fs.writeFileSync(script, fs.readFileSync(script, "utf8").replace("<b>LLM Bridge", "<b>UPDATED"));
+    await chat.until("the new panel", async () => (await chat.text("hdr")).includes("UPDATED"));
+    assert.deepEqual(await chat.sent(), [], "the update must arrive before the results");
+    assert.match(await chat.until("the results", async () => (await chat.sent())[0], 30000), /finished updated/);
+    await sleep(5000);
+    assert.equal((await chat.sent()).length, 1);
+    assert.equal(chat.read("updated.txt"), "ran");
+  },
+
+  async "a server restart during a step is reported to the LLM"(chat) {
+    await chat.load();
+    await chat.reply(slowStep("restarted", 10));
+    await chat.until("the step to start", () => chat.exists("restarted.txt"));
+    await chat.restartServer();
+    const message = await chat.until("the message", async () => (await chat.sent())[0], 30000);
+    assert.match(message, /restarted while your last step was running/);
+    assert.match(await chat.answer(block("mkdir", { path: "next" })), /-> OK/);
   },
 
   async "three chats work in three projects at once"(chat) {

@@ -286,32 +286,80 @@
       if (start.error) { log(start.error, "bad"); return; }
       if (!start.job_id) { log("No @@BRIDGE blocks found in the last reply."); return; }
       log(`Running ${start.count} action(s)...`);
-      let shownPending = -1;
-      let job;
-      while (true) {
-        job = await bg("job", { id: start.job_id });
-        if (job.error) { log(job.error, "bad"); return; }
-        renderProgress(job);
-        if (job.pending && job.pending.index !== shownPending) {
-          shownPending = job.pending.index;
-          showApproval(start.job_id, job.pending, job.total);
-        } else if (!job.pending && shownPending !== -1) {
-          hideApproval();
-          shownPending = -1;
-        }
-        if (job.status === "done") break;
-        await sleep(job.pending ? 600 : 400);
-      }
-      hideApproval();
-      const ok = job.results.filter((x) => x.ok).length;
-      log(`Done: ${ok}/${job.total} succeeded.`, ok === job.total ? "ok" : "bad");
-      (job.undo_notes || []).forEach((n) => log("Not undoable - " + n, "bad"));
-      const { stop, hint } = checkLimits(job, manual);
-      if (stop && autoSend) return await pauseWith(job.report, stop);
-      await sendToChat(hint ? job.report + "\n" + hint : job.report, autoSend);
+      setTabState("job", { id: start.job_id, path: location.pathname, manual });
+      await followJob(start.job_id, manual);
     } finally {
       busy = false;
       setStatus(!watching ? "paused" : unsent ? "chat is full" : "watching");
+    }
+  }
+
+  // Waits for a job and sends its results. The job is kept in the tab's state until then, so a refreshed page or
+  // an updated copy of this script goes on with it (resumeJob).
+  const LOST_TEXT = "[BRIDGE] The bridge was restarted while your last step was running, so its results are lost. The step may have " +
+    "run completely, partly or not at all. Check the files first, then go on with @@BRIDGE blocks.";
+  async function followJob(id, manual) {
+    let shownPending = -1, job, offline = 0;
+    while (true) {
+      job = await bg("job", { id });
+      if (!alive()) return; // a newer copy of this script goes on with the job
+      if (/no such job/.test(job.error || "")) {
+        setTabState("job", null);
+        hideApproval();
+        log("The server was restarted during this step - its results are lost.", "bad");
+        return sendToChat(LOST_TEXT, watching && autoSend);
+      }
+      if (job.error) { // the server may be restarting
+        if (offline++ === 0) log(job.error + " Waiting for it...", "bad");
+        if (offline > 150) return log("Gave up waiting for the server. Start it and refresh this page.", "bad");
+        await sleep(2000);
+        continue;
+      }
+      offline = 0;
+      renderProgress(job);
+      if (job.pending && job.pending.index !== shownPending) {
+        shownPending = job.pending.index;
+        showApproval(id, job.pending, job.total);
+      } else if (!job.pending && shownPending !== -1) {
+        hideApproval();
+        shownPending = -1;
+      }
+      if (job.status === "done") break;
+      await sleep(job.pending ? 600 : 400);
+    }
+    hideApproval();
+    setTabState("job", null);
+    const ok = job.results.filter((x) => x.ok).length;
+    log(`Done: ${ok}/${job.total} succeeded.`, ok === job.total ? "ok" : "bad");
+    (job.undo_notes || []).forEach((n) => log("Not undoable - " + n, "bad"));
+    const { stop, hint } = checkLimits(job, manual);
+    if (stop && autoSend) return pauseWith(job.report, stop);
+    await sendToChat(hint ? job.report + "\n" + hint : job.report, autoSend);
+  }
+
+  // The page was refreshed, or this script updated, while a job was running.
+  async function resumeJob() {
+    const job = tabState("job", null);
+    if (!job || busy || !alive()) return;
+    if (job.path !== location.pathname && CHAT_ADDRESS.test(job.path)) return setTabState("job", null); // another chat
+    busy = true;
+    setStatus("running");
+    log("Going on with the step that was running.");
+    try {
+      for (let i = 0; i < 30 && !site.input(); i++) await sleep(1000);
+      // Everything on the page is older than these results. Mark it now: a slow page must not mix it with the next reply.
+      for (let i = 0; i < 10 && !site.messages().length; i++) await sleep(1000);
+      if (emptyChat) await sleep(2000);
+      seedExisting();
+      emptyChat = openedOld = false;
+      while (alive() && boxText() && !boxText().startsWith("[BRIDGE")) { // never overwrite what the user is typing
+        setStatus("waiting until the chat box is empty");
+        await sleep(2000);
+      }
+      if (alive()) await followJob(job.id, job.manual);
+    } finally {
+      busy = false;
+      syncControls();
     }
   }
 
@@ -933,5 +981,6 @@
     openedOld = emptyChat && CHAT_ADDRESS.test(location.pathname);
     timer = setInterval(tick, 800);
     takeOver();
+    resumeJob();
   }, 2500);
 })();
