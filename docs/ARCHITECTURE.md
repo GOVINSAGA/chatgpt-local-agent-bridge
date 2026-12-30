@@ -151,11 +151,17 @@ themselves are not covered: the bridge only follows up on its own.
 `@@END`. Half a block must never run (it could save half a file). If a finished reply stays incomplete for
 8 s, the panel says so and asks for the blocks again in smaller parts, at most two times in a row.
 
+**Stuck tasks.** The server marks each result (`outcome()`): did it fail (an error or an exit code), which step was
+it (command text, or file tool and arguments), and is it the same error (numbers left out, as times always differ). The
+panel counts per step in `checkLimits()`: a success removes the step, any other successful change restarts only the
+"identical" count. Counts live in `sessionStorage`, so they survive moving to a new chat. A reply that doesn't answer
+a message of the bridge means that the user wrote something, which resets them.
+
 **A full chat.** `sendToChat()` checks the adapter's `isFull()` when a message stays in the box. The tab then asks the
 server for the first message of a new chat (`/handover`), keeps it in `sessionStorage`, opens `newChat()` and sends it
 there. The same tab is used on purpose: two chats must not work on one task. A count of moves is reset only by
 *trusted* events (a real key press or click on Send), which the extension can't produce itself, so a runaway
-task ends after three moves. If a site gives the new chat its address without a click by the user, it is the same chat.
+task ends after ten moves. If a site gives the new chat its address without a click by the user, it is the same chat.
 
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
@@ -259,7 +265,7 @@ layered, and each layer assumes the others can fail.
 | LLM breaks the bridge it depends on | Real code is outside the sandbox; the in-workspace copy is a **read-only mirror** (server-side refusal + read-only file flag + re-sync heals manual tampering) |
 | Destructive commands | `blocked_patterns` (format, `rm -rf /`, diskpart, shutdown …) refused in every mode |
 | Bad overwrite or delete | **Undo** of the last jobs' file changes; backups are outside the sandbox |
-| Runaway loops | Max 30 automatic rounds, then the panel pauses itself |
+| Runaway loops | The panel pauses after 6 identical failures of a step, 16 failures in spite of changes, 150 rounds or 10 new chats without a message from the user |
 | Hanging processes | Per-command timeout that stops the whole process tree; output captured via files so background children can't hold a job open; `stdin` closed; servers go through `start` |
 | Prompt injection (a web page or file tells the LLM to do harm) | **Manual mode**: the human sees every change before it runs |
 | Secrets pushed to GitHub | `.gitignore` + the push mailbox refuses to commit `CREDENTIALS/`, `config.json`, `.env`, `*.token`, `workspace/` |

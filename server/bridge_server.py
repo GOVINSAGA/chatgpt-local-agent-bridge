@@ -33,7 +33,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -1057,6 +1057,21 @@ def describe(action: dict) -> str:
     return s if len(s) <= 200 else s[:197] + "..."
 
 
+def outcome(action: dict, result: dict) -> dict:
+    """What the panel needs to notice a task that is stuck: did the step fail, is it the same step as before
+    (a command with the same text, or a file tool with the same arguments), and is everything about it the same."""
+    tool, args, body, output = action["tool"], json.dumps(action["args"], sort_keys=True), action["body"], result["output"]
+    code = re.search(r"^exit code: (\S+)", output, re.M) if tool in COMMAND_TOOLS else None
+    failed = not result.get("rejected") and (not result["ok"] or bool(code and code.group(1) != "0"))
+
+    def digest(*parts):
+        return hashlib.sha1("\0".join(parts).encode("utf-8", "replace")).hexdigest()[:12]
+    return {"failed": failed, "exit": code.group(1) if code else "",
+            "changes": result["ok"] and not failed and tool not in READ_TOOLS,
+            "step": digest(tool, args, body if tool in COMMAND_TOOLS else ""),
+            "same": digest(body, re.sub(r"\d+", "", output))}  # without numbers: times and durations always differ
+
+
 class Job:
     def __init__(self, actions: list[dict]):
         self.id = uuid.uuid4().hex[:10]
@@ -1114,6 +1129,8 @@ class Job:
     def run(self):
         with use_project(self.workspace, self.project):
             self.run_actions()
+            for a, r in zip(self.actions, self.results):
+                r.update(outcome(a, r))
             reminder = ""
             try:
                 if log_job(self):
@@ -1182,15 +1199,14 @@ def log_job(job: Job) -> bool:
     changed, actions = False, []
     for a, r in zip(job.actions, job.results):
         line = f"{r['summary']} -> {'OK' if r['ok'] else 'REJECTED' if r.get('rejected') else 'ERROR'}"
-        code = re.search(r"^exit code: (?!0\b)\S+", r["output"], re.M)
-        if code:
-            line += f" ({code.group()})"
+        if r["failed"] and r["exit"]:
+            line += f" (exit code: {r['exit']})"
         if a["tool"] in COMMAND_TOOLS:
             line += " | " + " ".join(a["body"].split())[:160]
         elif not r["ok"]:
             line += " | " + " ".join(r["output"].split())[:160]
         actions.append(line)
-        changed = changed or (r["ok"] and a["tool"] not in READ_TOOLS)
+        changed = changed or (r["ok"] and a["tool"] not in READ_TOOLS)  # a failed command may have changed files too
     entry = {"time": time.time(), "workspace": str(workspace()), "changed": changed, "actions": actions}
     with HISTORY_LOCK:
         path = history_path()

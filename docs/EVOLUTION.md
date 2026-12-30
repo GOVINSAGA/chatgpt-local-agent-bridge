@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.11.0 | 2026-12-30 | A full chat continues in a new one: project notes, job log, handover | see git log |
+| 0.12.0 | 2026-12-30 | Long tasks run alone, stuck ones pause: limits on repeated failures | see git log |
+| 0.11.0 | 2026-12-30 | A full chat continues in a new one: project notes, job log, handover | `4764e70` |
 | 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | `f6fad7c` |
 | 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | `2d53ef3` |
 | 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | `23ab82c` |
@@ -45,6 +46,17 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.12.0 - Long tasks run alone, stuck ones pause
+**Problem.** The bridge paused after 30 rounds, often before a chat was full, so a long task stopped as soon as the
+user was away. A higher limit alone would let a stuck LLM repeat the same failing step for hours.
+**Change.**
+- Up to 150 rounds and 10 new chats without a message from the user. Both counts go on in a new chat.
+- A step that fails 6 times with the same error and no change in between pauses the panel; with changes in between it
+  is 16 times. At half of that the LLM is told to find the cause and try something else.
+- When paused, the results wait in the chat box. Pressing Send or turning Watch on goes on and restarts the counts.
+**Why it's better.** The limit now measures being stuck instead of being busy. Not caught: going in circles with steps
+that all succeed; the limits on rounds and chats end that.
 
 ## 0.11.0 - A full chat continues in a new one
 **Problem.** ChatGPT stopped a long task with "Context window full". The last results stayed in the box, and a new

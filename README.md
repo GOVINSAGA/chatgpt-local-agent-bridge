@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.11.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.12.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -40,7 +40,14 @@ Switch any time from the panel's **Mode** dropdown (or `start_server.bat --auto`
 Always on, in both modes:
 - **Sandbox** (panel checkbox): file paths must stay inside the workspace folder (default `workspace/` next to this README). Turn it off to let the LLM work anywhere on the PC.
 - **Blocked commands**: things like `format C:`, `rm -rf /`, `diskpart`, `shutdown` are always refused (`blocked_patterns` in `config.json`).
-- **Loop limit**: after 30 automatic rounds the panel pauses itself.
+- **Limits while you are away**: the panel pauses itself when
+  - the same step fails **6** times with the same error and nothing changed in between,
+  - the same step fails **16** times in spite of changes in between,
+  - it did **150** automatic rounds, or moved to a new chat **10** times.
+
+  After 3 and 8 failures the LLM is told to try something else. The counts go on in a new chat and start again when
+  you send a message. When paused, the results wait in the chat box: press Send (add a hint if you like) or turn
+  *Watch* back on. The numbers are at the top of their sections in `extension/content.js`.
 - The server only listens on `127.0.0.1` and requires the token. It hands the token out only to a
   Chrome extension (web pages are refused), checks the Host header against DNS-rebinding tricks,
   and locks to the first extension that pairs. To pair a different extension (or after moving
@@ -60,7 +67,7 @@ A long task can outgrow a chat (ChatGPT: "Context window full"). The next chat c
   holds each action and the first 160 characters of each command, for the last 300 jobs or more.
 
 In *automatic* mode the panel then opens a new chat in the same tab and sends the setup prompt, the notes, the
-last jobs and the results that didn't fit. After three moves without a message from you it stops and asks. In
+last jobs and the results that didn't fit. After ten moves without a message from you it stops and asks. In
 *manual* mode, or with *Watch* or *Auto-send* off, click **Continue in new chat** yourself. The button also works
 earlier, for example when a chat gets slow. The full chat stays in the site's chat list.
 

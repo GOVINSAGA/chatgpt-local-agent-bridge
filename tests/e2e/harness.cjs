@@ -123,7 +123,7 @@ const block = (tool, args = {}, body) =>
   ["@@BRIDGE", `tool: ${tool}`, ...Object.entries(args).map(([k, v]) => `${k}: ${v}`),
     ...(body === undefined ? [] : ["---", body]), "@@END"].join("\n");
 
-async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, projects = [] } = {}) {
+async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}, projects = [] } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
   const ws = workspace || path.join(tmp, "app");
   let browser, server;
@@ -145,10 +145,10 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
       fs.copyFileSync(path.join(REPO, "server", f), path.join(bridge, f));
     const ext = path.join(tmp, "bridge", "extension");
     fs.cpSync(path.join(REPO, "extension"), ext, { recursive: true });
-    if (quietSeconds) { // don't make the tests wait as long as a real outage
+    for (const [name, value] of Object.entries(constants)) { // smaller limits, so the tests don't take hours
       const file = path.join(ext, "content.js"), code = fs.readFileSync(file, "utf8");
-      const quick = code.replace(/const QUIET_S = \[.*?\];/, `const QUIET_S = ${JSON.stringify(quietSeconds)};`);
-      if (quick === code) throw new Error("QUIET_S not found in content.js");
+      const quick = code.replace(new RegExp(`const ${name} = [^;]+;`), `const ${name} = ${JSON.stringify(value)};`);
+      if (quick === code) throw new Error(`${name} not found in content.js`);
       fs.writeFileSync(file, quick);
     }
     const workspaces = { app: ws };
@@ -159,12 +159,21 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
     server = spawn(PYTHON, [path.join(bridge, "bridge_server.py")], { stdio: "ignore" });
     server.on("error", () => {});
 
-    browser = await puppeteer.launch({
-      executablePath: findChromium(), headless: true, userDataDir: path.join(tmp, "profile"),
-      ignoreDefaultArgs: ["--disable-extensions"],
-      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-    });
-    const target = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 45000 });
+    let target;
+    for (let attempt = 1; !target; attempt++) { // Chromium sometimes hangs while many of them start
+      browser = await puppeteer.launch({
+        executablePath: findChromium(), headless: true, userDataDir: path.join(tmp, `profile${attempt}`),
+        ignoreDefaultArgs: ["--disable-extensions"],
+        args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+      });
+      try {
+        target = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 15000 });
+      } catch (e) {
+        if (attempt === 3) throw e;
+        console.log(`NOTE  the browser did not load the extension within 15 s, starting it again (${attempt}/2)`);
+        await browser.close();
+      }
+    }
     const worker = await target.worker();
     await worker.evaluate((url) => chrome.storage.local.set({ serverUrl: url, token: "" }), `http://127.0.0.1:${port}`);
     // one tab with a chat site; every tab uses the same server
@@ -203,6 +212,7 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
           }, name);
           await until(`project ${name}`, async () => (await inPanel("log")).includes(`Project of this chat: ${name} `));
         },
+        checkbox: (id) => page.evaluate((id) => document.querySelector("[data-llm-bridge-panel]").shadowRoot.getElementById(id).checked, id),
         sent: () => page.evaluate(() => window.sent || []).catch(() => []),
         reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
         finish: () => page.evaluate(() => window.finishReply()),

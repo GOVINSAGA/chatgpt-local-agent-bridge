@@ -210,6 +210,48 @@ const scenarios = {
     assert.match(await chat.until("the new chat", async () => (await chat.sent())[0]), /left over/);
   },
 
+  async "the same failing step gets a hint, then a pause"(chat) {
+    const bad = block("run_python", {}, "raise SystemExit('no such codec')");
+    await chat.load();
+    for (let n = 1; n <= 5; n++) assert.equal(/NOTE: this step has now failed/.test(await chat.answer(bad)), n === 3, `failure ${n}`);
+    await chat.reply(bad);
+    await chat.until("the pause", async () => /Paused. The same step failed 6 times.*no such codec/s.test(await chat.text("log")));
+    assert.equal(await chat.checkbox("watch"), false);
+    assert.equal((await chat.sent()).length, 5);
+    await chat.click("watch"); // sends the held results and starts counting again
+    await chat.until("the held results", async () => (await chat.sent())[5]);
+    assert.match(await chat.answer(bad), /exit code: 1/);
+    assert.equal(await chat.checkbox("watch"), true);
+  },
+
+  async "limits: failures in spite of changes, and a message from the user starts again"(chat) {
+    const bad = block("run_python", {}, "raise SystemExit(1)");
+    await chat.load();
+    const hints = [];
+    for (let n = 1; n <= 3; n++) hints.push(/NOTE: this step/.test(await chat.answer(block("write_file", { path: "a.txt" }, `try ${n}`) + "\n" + bad)));
+    assert.deepEqual(hints, [false, true, false]);
+    await chat.reply(block("write_file", { path: "a.txt" }, "try 4") + "\n" + bad);
+    await chat.until("the pause", async () => (await chat.text("log")).includes("failed 4 times in spite of changes"));
+    await chat.page.click('button[aria-label="Send"]'); // a real click, like the user's
+    await chat.until("Watch to be on again", () => chat.checkbox("watch"));
+    assert.match(await chat.answer(bad), /exit code: 1/);
+  },
+
+  async "limits: rounds are counted across chats"(chat) {
+    await chat.load("READY", "https://chatgpt.com/c/0123456789abcdef");
+    await chat.answer(block("mkdir", { path: "a1" }));
+    await chat.answer(block("mkdir", { path: "a2" }));
+    await chat.page.evaluate(() => { window.old = true; fill(); });
+    await chat.reply(block("mkdir", { path: "a3" }));
+    await chat.until("the new chat", () => chat.page.evaluate(() => !window.old && window.sent[0]).catch(() => ""), 30000);
+    await chat.answer(block("mkdir", { path: "a4" }));
+    await chat.reply(block("mkdir", { path: "a5" }));
+    await chat.until("the pause", async () => (await chat.text("log")).includes("5 automatic rounds without a message"));
+    await chat.reply(block("mkdir", { path: "a6" }));
+    await sleep(5000);
+    assert.equal(chat.exists("a6"), false);
+  },
+
   async "three chats work in three projects at once"(chat) {
     const names = ["one", "two", "three"];
     const chats = [chat, await chat.openTab("gemini"), await chat.openTab("deepseek")];
@@ -280,6 +322,9 @@ const scenarios = {
     assert.match(execFileSync(PYTHON, ["habits.py", "--file", "demo.json", "add", "Read"], { cwd: chat.ws, encoding: "utf8" }), /Added/);
   },
 };
+const constantsFor = (name) => name.startsWith("DeepSeek") ? { QUIET_S: [5, 5] }
+  : name.startsWith("limits") ? { MAX_STEP_FAILURES: 4, MAX_ROUNDS: 5 }
+  : name.includes("three times") ? { MAX_HANDOVERS: 3 } : {};
 const sample = "a long file is rebuilt in parts, tested and fixed";
 
 async function run(name, options) {
@@ -288,7 +333,7 @@ async function run(name, options) {
   try {
     chat = await open({ mode: name.startsWith("manual mode") ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
       projects: ["one", "two", "three"],
-      quietSeconds: name.startsWith("DeepSeek") && [5, 5], ...options });
+      constants: constantsFor(name), ...options });
     await scenarios[name](chat);
     console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
     return true;
@@ -316,7 +361,8 @@ async function run(name, options) {
     if (!names.length) throw new Error("no scenario matches");
     results = [];
     const browsers = Math.min(6, Math.max(2, os.cpus().length - 2)); // side by side: the tests mostly wait
-    await Promise.all(Array.from({ length: browsers }, async () => {
+    await Promise.all(Array.from({ length: browsers }, async (_, i) => {
+      await sleep(i * 1000); // starting them at the same moment overloads the PC
       while (names.length) results.push(await run(names.shift()));
     }));
   }

@@ -90,7 +90,6 @@
 
   // ------------------------------------------------------------------ settings & state
   const STABLE_MS = 2500;       // reply must stop changing for this long
-  const MAX_AUTO_LOOPS = 30;    // safety stop for runaway loops
   const PROMPT_MARKER = "connected to my local computer through a tool bridge";
 
   const store = {
@@ -100,7 +99,6 @@
   let watching = store.get("watching", true);
   let autoSend = store.get("autoSend", true);
   let busy = false;
-  let loops = 0;
   let lastText = "", lastChange = 0;
   const processed = new Set(JSON.parse(sessionStorage.getItem("llmBridge.processed") || "[]"));
   const markProcessed = (k) => {
@@ -277,6 +275,8 @@
     followChat();
     rememberProject();
     busy = true;
+    if (!expecting) userSteppedIn(); // not an answer to the bridge: the user sent a message
+    expecting = false;
     nudges = cutOffs = revivals = 0;
     awaiting = null;
     markProcessed(keyFor(r));
@@ -306,24 +306,82 @@
       const ok = job.results.filter((x) => x.ok).length;
       log(`Done: ${ok}/${job.total} succeeded.`, ok === job.total ? "ok" : "bad");
       (job.undo_notes || []).forEach((n) => log("Not undoable - " + n, "bad"));
-      if (!manual) loops++;
-      if (loops >= MAX_AUTO_LOOPS) {
-        watching = false; store.set("watching", false); syncControls();
-        log(`Paused after ${MAX_AUTO_LOOPS} automatic rounds (safety limit). Turn Watch back on to continue.`, "bad");
-        await sendToChat(job.report, false);
-        return;
-      }
-      await sendToChat(job.report, autoSend);
+      const { stop, hint } = checkLimits(job, manual);
+      if (stop && autoSend) return await pauseWith(job.report, stop);
+      await sendToChat(hint ? job.report + "\n" + hint : job.report, autoSend);
     } finally {
       busy = false;
       setStatus(!watching ? "paused" : unsent ? "chat is full" : "watching");
     }
   }
 
+  // ------------------------------------------------------------------ limits while the user is away
+  // Long tasks may run alone, stuck ones must not. The counts are kept per tab, so they go on in a new chat,
+  // and start again when the user steps in: a message, Watch turned on, or a button in the panel.
+  const MAX_ROUNDS = 150;
+  const MAX_SAME_FAILURES = 6;  // the same step with the same error, and nothing changed in between
+  const MAX_STEP_FAILURES = 16; // the same step, with changes in between: normal debugging takes a few tries
+  let rounds = tabState("rounds", 0);
+  let failures = tabState("failures", {}); // step -> { same, total, last }
+  let paused = null; // results held back by a limit: { report, box }
+
+  function userSteppedIn() {
+    setTabState("rounds", rounds = 0);
+    setTabState("handovers", handovers = 0);
+    setTabState("failures", failures = {});
+  }
+
+  // Counts a finished job. Returns why to stop, or a hint for the LLM when half of a failure limit is reached.
+  function checkLimits(job, manual) {
+    let stop = "", hint = "";
+    for (const r of job.results) {
+      if (!r.step || r.rejected) continue;
+      if (!r.failed) {
+        delete failures[r.step];
+        if (r.changes) Object.values(failures).forEach((f) => { f.last = ""; f.same = 0; });
+        continue;
+      }
+      const f = (failures[r.step] = failures[r.step] || { same: 0, total: 0, last: "" });
+      f.same = f.last === r.same ? f.same + 1 : 1;
+      f.last = r.same;
+      f.total++;
+      const error = (r.output || "").trim().split("\n").pop().slice(0, 200);
+      if (f.same >= MAX_SAME_FAILURES) stop = `The same step failed ${f.same} times with the same error: ${r.summary} - ${error}`;
+      else if (f.total >= MAX_STEP_FAILURES) stop = `The same step failed ${f.total} times in spite of changes: ${r.summary} - ${error}`;
+      else if (f.same === MAX_SAME_FAILURES / 2 || f.total === MAX_STEP_FAILURES / 2)
+        hint = `NOTE: this step has now failed ${f.total} times: ${r.summary}. Don't repeat it as it is. Find the cause first, ` +
+          "then try a different approach. If you need something from me, ask.";
+    }
+    if (!manual) rounds++;
+    if (!stop && rounds >= MAX_ROUNDS) stop = `${rounds} automatic rounds without a message from you.`;
+    setTabState("rounds", rounds);
+    setTabState("failures", failures);
+    return { stop, hint };
+  }
+
+  async function pauseWith(report, why) {
+    watching = false; store.set("watching", false); syncControls();
+    await sendToChat(report, false);
+    paused = { report, box: boxText() };
+    log(`Paused. ${why}\nThe results are in the chat box: add a hint if you like and press Send, or turn Watch back on.`, "bad");
+  }
+
+  // The user pressed Send, or turned Watch on (then the held results still have to be sent).
+  function resume(send) {
+    userSteppedIn();
+    const held = paused;
+    paused = null;
+    if (!held) return;
+    watching = true; store.set("watching", true); syncControls();
+    if (!send) return;
+    if (held.box && boxText() === held.box) sendToChat(held.report, true);
+    else log("Press Send in the chat to go on.", "bad");
+  }
+
   // ------------------------------------------------------------------ the chat is full: go on in a new one
   // The server builds the first message of the new chat (setup prompt, project notes, last jobs, unsent
   // results). This tab moves to a new chat and sends it there, so two chats never work on the same task.
-  const MAX_HANDOVERS = 3;  // in a row without a message from the user
+  const MAX_HANDOVERS = 10;  // in a row without a message from the user
   const RESULTS = "[BRIDGE RESULTS]";
   let unsent = "";          // results that a full chat could not take
   let sentAt = 0;           // when the bridge last sent a message
@@ -338,7 +396,7 @@
     const box = site.input(), button = site.sendButton && site.sendButton();
     const sends = e.type === "keydown" ? e.key === "Enter" && !e.shiftKey && box && box.contains(e.target)
       : e.type === "click" && button && button.contains(e.target);
-    if (sends) setTabState("handovers", handovers = 0);
+    if (sends) resume(false);
   }
   for (const type of ["click", "keydown", "popstate"]) window.addEventListener(type, userActed, true);
 
@@ -574,7 +632,7 @@
     const r = lastReply();
     if (awaiting) reviveIfSilent(r);
     if (!r || !r.text) {
-      if (r && !site.isGenerating()) { loops = 0; maybeNudge(r); } // no actions: finished, a question, or a stall
+      if (r && !site.isGenerating()) maybeNudge(r); // no actions: finished, a question, or a stall
       return;
     }
     if (processed.has(keyFor(r))) return;
@@ -724,7 +782,7 @@
   }
   $("hdr").onclick = () => { $("panel").classList.toggle("min"); store.set("min", $("panel").classList.contains("min")); };
   if (store.get("min", false)) $("panel").classList.add("min");
-  $("watch").onchange = (e) => { watching = e.target.checked; loops = 0; store.set("watching", watching); syncControls(); };
+  $("watch").onchange = (e) => { watching = e.target.checked; store.set("watching", watching); syncControls(); if (watching) resume(true); };
   $("autosend").onchange = (e) => { autoSend = e.target.checked; store.set("autoSend", autoSend); };
   $("mode").onchange = async (e) => {
     const r = await bg("setConfig", { mode: e.target.value });
@@ -786,13 +844,13 @@
   };
   $("handover").onclick = () => {
     if (busy) return log("A job is still running - continue in a new chat when it is done.", "bad");
-    handovers = 0;
+    userSteppedIn();
     continueInNewChat();
   };
   $("run").onclick = () => {
     const r = lastReply();
     if (!r || !r.text) return log("Last reply has no @@BRIDGE blocks.");
-    loops = 0;
+    userSteppedIn();
     runReply(r, { manual: true });
   };
 
