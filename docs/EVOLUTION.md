@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | see git log |
+| 0.11.0 | 2026-12-30 | A full chat continues in a new one: project notes, job log, handover | see git log |
+| 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | `f6fad7c` |
 | 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | `2d53ef3` |
 | 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | `23ab82c` |
 | 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | `3512e73` |
@@ -44,6 +45,21 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.11.0 - A full chat continues in a new one
+**Problem.** ChatGPT stopped a long task with "Context window full". The last results stayed in the box, and a new
+chat knew nothing about the work. A full chat can't write a summary any more, so the record must already exist.
+**Change.**
+- The setup prompt teaches the LLM to keep `PROJECT_NOTES.md`. The results remind it after 3 jobs without notes and
+  after every 10 jobs without an update (only jobs that can change something count).
+- The server logs every job per project in `.bridge/history/`, whatever the LLM writes down.
+- `POST /handover` builds the first message of the new chat: setup prompt, notes, last jobs, undelivered results.
+- When a message can't be sent because the chat is full, the panel moves the tab to a new chat and sends it there.
+  It stops after 3 moves without a message from the user. *Continue in new chat* does the same by hand.
+- A new chat gets its address after its first message. The panel now recognises that, so a fast first reply isn't
+  mistaken for an old one.
+**Why it's better.** Tasks can be longer than one chat, and nothing depends on the full chat still answering. Opening
+an old full chat never starts anything: only a message that could not be sent does.
 
 ## 0.10.1 - A refreshed chat never runs its last reply again
 Found on live ChatGPT with a long chat.

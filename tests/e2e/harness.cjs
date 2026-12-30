@@ -18,8 +18,9 @@ const SITES = {
 <script>window.sent = [];
 document.querySelector("button").onclick = () => {
   const t = document.querySelector("textarea");
-  if (t.value) { sent.push(t.value); t.value = ""; }
+  if (t.value && !document.querySelector("aside")) { sent.push(t.value); t.value = ""; }
 };
+window.fill = () => document.querySelector("form").insertAdjacentHTML("afterbegin", '<aside role="status" aria-live="polite"><h3>Context window full</h3>Start a new chat</aside>');
 window.addReply = (text, finished) => {
   const d = document.createElement("div"), pre = document.createElement("pre");
   d.setAttribute("data-chatgpt-assistant-response", "");
@@ -163,7 +164,7 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
       ignoreDefaultArgs: ["--disable-extensions"],
       args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
     });
-    const target = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 20000 });
+    const target = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 45000 });
     const worker = await target.worker();
     await worker.evaluate((url) => chrome.storage.local.set({ serverUrl: url, token: "" }), `http://127.0.0.1:${port}`);
     // one tab with a chat site; every tab uses the same server
@@ -178,7 +179,7 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
       const inPanel = (id, action) => page.evaluate((id, action) => {
         const el = document.querySelector("[data-llm-bridge-panel]")?.shadowRoot.getElementById(id);
         return !el ? "" : action === "click" ? el.click() : el.innerText;
-      }, id, action);
+      }, id, action).catch(() => ""); // the page is changing
       const until = async (what, condition, timeout = 20000) => {
         for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
           const value = await condition();
@@ -202,7 +203,7 @@ async function open({ mode = "auto", workspace, site = "chatgpt", quietSeconds, 
           }, name);
           await until(`project ${name}`, async () => (await inPanel("log")).includes(`Project of this chat: ${name} `));
         },
-        sent: () => page.evaluate(() => window.sent),
+        sent: () => page.evaluate(() => window.sent || []).catch(() => []),
         reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
         finish: () => page.evaluate(() => window.finishReply()),
         // add a reply and wait for the message the bridge sends back

@@ -33,7 +33,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.10.1"
+VERSION = "0.11.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 PROMPT_PATH = BASE_DIR / "system_prompt.md"
@@ -1114,7 +1114,13 @@ class Job:
     def run(self):
         with use_project(self.workspace, self.project):
             self.run_actions()
-            self.report = build_report(self)
+            reminder = ""
+            try:
+                if log_job(self):
+                    reminder = notes_reminder()
+            except OSError as e:  # the history is a help, never a reason to lose the results
+                print(f"[bridge] could not write the project history: {e}")
+            self.report = build_report(self, reminder)
         self.status = "done"
 
     def run_actions(self):
@@ -1143,7 +1149,109 @@ class Job:
             print(f"[bridge] {'OK  ' if entry['ok'] else 'FAIL'} [{self.project}] {entry['summary']}")
 
 
-def build_report(job: Job) -> str:
+# --------------------------------------------------------------------------- project history and handover
+# A chat runs out of space long before a project is done. Two records let a new chat go on: the notes the LLM
+# keeps in the project, and a log of every job that the server writes itself, outside the sandbox.
+
+NOTES_NAME = "PROJECT_NOTES.md"
+HISTORY_KEEP = 300     # jobs per project
+HISTORY_LOCK = threading.Lock()
+
+
+def history_path() -> Path:
+    key = hashlib.sha1(os.path.normcase(str(workspace())).encode("utf-8")).hexdigest()[:16]
+    return PUSH_DIR / "history" / f"{key}.jsonl"
+
+
+def read_history() -> list[dict]:
+    entries = []
+    try:
+        lines = history_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue  # half a line after a crash
+    return entries
+
+
+def log_job(job: Job) -> bool:
+    """Add a finished job to the project's history. Returns whether it could have changed anything."""
+    changed, actions = False, []
+    for a, r in zip(job.actions, job.results):
+        line = f"{r['summary']} -> {'OK' if r['ok'] else 'REJECTED' if r.get('rejected') else 'ERROR'}"
+        code = re.search(r"^exit code: (?!0\b)\S+", r["output"], re.M)
+        if code:
+            line += f" ({code.group()})"
+        if a["tool"] in COMMAND_TOOLS:
+            line += " | " + " ".join(a["body"].split())[:160]
+        elif not r["ok"]:
+            line += " | " + " ".join(r["output"].split())[:160]
+        actions.append(line)
+        changed = changed or (r["ok"] and a["tool"] not in READ_TOOLS)
+    entry = {"time": time.time(), "workspace": str(workspace()), "changed": changed, "actions": actions}
+    with HISTORY_LOCK:
+        path = history_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        entries = read_history()
+        if len(entries) > HISTORY_KEEP * 2:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[-HISTORY_KEEP:]), encoding="utf-8")
+            os.replace(tmp, path)
+    return changed
+
+
+def notes_reminder() -> str:
+    """Asks for the project notes after 3 jobs without any, and after every 10 jobs without an update."""
+    notes = workspace() / NOTES_NAME
+    exists = notes.is_file()
+    since = notes.stat().st_mtime if exists else 0
+    jobs = sum(1 for e in read_history() if e.get("changed") and e["time"] > since)
+    if not jobs or (jobs % 10 and (exists or jobs != 3)):
+        return ""
+    state = f"{NOTES_NAME} was last updated {jobs} jobs ago" if exists else f"This project has no {NOTES_NAME} yet"
+    return (f"NOTE: {state}. Write it with your next blocks (goal in the user's words, decisions, done, problems, next "
+            "step; under 100 lines): this chat can run out of space at any time, and a new chat continues from it.")
+
+
+def _shorten(text: str, limit: int, hint: str = "") -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    return f"{text[:head]}\n[... {len(text) - limit} characters left out{hint} ...]\n{text[head - limit:]}"
+
+
+def handover_prompt(unsent: str = "") -> str:
+    """The first message of a new chat that continues the work of a full one."""
+    try:
+        notes = (workspace() / NOTES_NAME).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        notes = ""
+    parts = ["CONTINUE AN UNFINISHED TASK\nThe previous chat of this project ran out of space. You take over its work."]
+    if notes:
+        parts.append(f"PROJECT NOTES ({NOTES_NAME}, written by the previous chat)\n"
+                     + _shorten(notes, 8000, f" - read_file {NOTES_NAME} shows everything"))
+    log = [f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(e['time']))}  " + "\n                  ".join(e["actions"][:12])
+           for e in read_history()[-12:]]
+    if log:
+        parts.append("LAST JOBS (recorded by the bridge, oldest first)\n" + _shorten("\n".join(log), 6000))
+    if unsent.strip():
+        parts.append("LAST RESULTS (the previous chat had no space left to receive them)\n" + _shorten(unsent, 6000))
+    parts.append("WHAT TO DO NOW\n" + (
+        "Go on with the next step from the notes." if notes else
+        f"There are no project notes. Work out the goal from the files and the jobs above and write {NOTES_NAME} first. "
+        "If the goal is still unclear, ask me one short question.")
+        + " Don't redo finished work; if the notes and the jobs disagree, trust the files. "
+          "Don't answer READY: reply with the @@BRIDGE block(s) for the next step.")
+    return system_prompt("\n\n".join(parts))
+
+
+def build_report(job: Job, reminder: str = "") -> str:
     lines = [f"[BRIDGE RESULTS] {len(job.results)} action(s), mode={CFG['mode']}, project={job.project or job.workspace}"]
     undone = UNDO_NOTICES.pop(job.undo.data["workspace"], None)
     if undone:
@@ -1155,6 +1263,8 @@ def build_report(job: Job) -> str:
         lines.append(f"--- #{r['index'] + 1} {r['summary']} -> {state}")
         lines.append(r["output"].rstrip())
     lines.append("[END RESULTS]")
+    if reminder:
+        lines.append(reminder)
     lines.append("Continue with the next step using @@BRIDGE blocks. If the whole task is finished, "
                  "reply with a short summary and the words TASK COMPLETE, without any @@BRIDGE block.")
     return "\n".join(lines)
@@ -1391,7 +1501,10 @@ def workspace_tree(depth: int = 3, limit: int = 4000) -> str:
     return tree
 
 
-def system_prompt() -> str:
+START = "If you understand, reply only with: READY - then wait for my first task."
+
+
+def system_prompt(start: str = START) -> str:
     txt = PROMPT_PATH.read_text(encoding="utf-8") if PROMPT_PATH.exists() else "(system_prompt.md missing)"
     in_bridge_ws = workspace() == BRIDGE_WORKSPACE.resolve()
     note = ("The folder claude-llm-bridge/ is a READ-ONLY backup of the bridge's own code: read it, never "
@@ -1406,7 +1519,8 @@ def system_prompt() -> str:
                .replace("{{SHELL}}", pick_shell())
                .replace("{{WORKSPACE}}", str(workspace()))
                .replace("{{SANDBOX}}", "ON - only paths inside the workspace are allowed" if CFG["sandbox"]
-                        else "OFF - absolute paths anywhere are allowed"))
+                        else "OFF - absolute paths anywhere are allowed")
+               .replace("{{START}}", start))  # last: the notes in it may contain placeholders
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1548,6 +1662,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, undo_job(str(data.get("id", ""))))
             except ToolError as e:
                 return self._send(409, {"error": str(e)})
+
+        if path == "/handover":
+            return self._send(200, {"prompt": handover_prompt(str(data.get("unsent") or ""))})
 
         if path == "/approve":
             job = JOBS.get(data.get("job_id", ""))

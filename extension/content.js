@@ -39,6 +39,9 @@
         el.getAttribute("data-message-id") || el.querySelector("[data-message-id]")?.getAttribute("data-message-id"),
       input: () => q("#prompt-textarea") || lastVisible('form div[contenteditable="true"]') || lastVisible('div[contenteditable="true"]'),
       sendButton: () => q('button[data-testid="send-button"], #composer-submit-button, form button[aria-label="Send"], form button[type="submit"]'),
+      // "Context window full": a notice in the message form. Send still looks active, but the text stays in the box.
+      isFull: () => qa('form aside[role="status"]').some((el) => /context window (?:is )?full|maximum length for this conversation/i.test(el.innerText)),
+      newChat: () => "/",
     },
     {
       name: "DeepSeek",
@@ -56,6 +59,7 @@
       },
       input: () => lastVisible("textarea"),
       sendButton: () => null, // the send button is an unlabeled div; Enter works
+      newChat: () => "/",
     },
     {
       name: "Gemini",
@@ -71,6 +75,7 @@
       // only .ql-editor: Quill keeps a second, hidden editable box (.ql-clipboard) that is always empty
       input: () => lastVisible('.ql-editor[contenteditable="true"]'),
       sendButton: () => q('button[aria-label*="Send" i]'),
+      newChat: () => location.pathname.replace(/\/app\b.*/, "/app"), // keeps /u/1 of a second Google account
     },
     {
       name: "Generic",
@@ -103,20 +108,23 @@
     sessionStorage.setItem("llmBridge.processed", JSON.stringify([...processed].slice(-300)));
   };
 
+  // kept per tab: survives a refresh and moving to another chat
+  const tabState = (k, d) => { try { return JSON.parse(sessionStorage.getItem("llmBridge." + k)) ?? d; } catch { return d; } };
+  const setTabState = (k, v) => { try { sessionStorage.setItem("llmBridge." + k, JSON.stringify(v)); } catch {} };
+
   // ------------------------------------------------------------------ the project of this chat
   // Every chat has its own project. The tab keeps it in sessionStorage (survives a refresh); a chat that
   // has used the bridge is also remembered by its address, so it gets its project back when reopened.
   const CHAT_ADDRESS = /[\w-]{12,}/; // has an id - unlike the start page, which every new chat shares
-  const tabProject = () => { try { return JSON.parse(sessionStorage.getItem("llmBridge.project")) || {}; } catch { return {}; } };
   const projectFor = (path) => {
-    const tab = tabProject();
+    const tab = tabState("project", {});
     return (tab.path === path && tab.name) || store.get("projects", {})[path] || tab.name || "";
   };
   let projectPath = location.pathname;
   let project = projectFor(projectPath); // "" until the server tells its default
   function setProject(name) {
     project = name || "";
-    try { sessionStorage.setItem("llmBridge.project", JSON.stringify({ path: projectPath, name: project })); } catch {}
+    setTabState("project", { path: projectPath, name: project });
   }
   function rememberProject() {
     if (!project || !CHAT_ADDRESS.test(projectPath)) return;
@@ -220,12 +228,17 @@
   async function sendToChat(text, send) {
     const el = site.input();
     const lastText = replyText();
-    const sent = () => { awaiting = { path: location.pathname, reply: lastText, since: Date.now() }; expecting = true; };
+    const sent = () => {
+      awaiting = { path: location.pathname, reply: lastText, since: Date.now(), text };
+      expecting = true;
+      sentAt = Date.now();
+    };
     if (!el) {
       await navigator.clipboard.writeText(text).catch(() => {});
       log("Chat box not found - results copied to clipboard, paste them manually.", "bad");
       return;
     }
+    if (send && chatIsFull()) return onFullChat(text);
     await setInput(el, text);
     if (!send) { log("Results placed in the chat box - press Send.", "ok"); return; }
     // Long pastes can become an attachment that needs a moment to process, and a click on a
@@ -246,6 +259,7 @@
     ours = boxText().slice(0, 60);
     for (let attempt = 0; attempt < 20; attempt++) {
       if (!pending()) return sent();
+      if (chatIsFull()) return onFullChat(text);
       const btn = findSend();
       if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") btn.click();
       else if (!btn && attempt % 4 === 3) pressEnter(site.input() || el);
@@ -302,7 +316,83 @@
       await sendToChat(job.report, autoSend);
     } finally {
       busy = false;
-      setStatus(watching ? "watching" : "paused");
+      setStatus(!watching ? "paused" : unsent ? "chat is full" : "watching");
+    }
+  }
+
+  // ------------------------------------------------------------------ the chat is full: go on in a new one
+  // The server builds the first message of the new chat (setup prompt, project notes, last jobs, unsent
+  // results). This tab moves to a new chat and sends it there, so two chats never work on the same task.
+  const MAX_HANDOVERS = 3;  // in a row without a message from the user
+  const RESULTS = "[BRIDGE RESULTS]";
+  let unsent = "";          // results that a full chat could not take
+  let sentAt = 0;           // when the bridge last sent a message
+  let userActedAt = 0;      // when the user last clicked or pressed a key on the page
+  let handovers = tabState("handovers", 0);
+  const chatIsFull = () => !!site.isFull && site.isFull();
+
+  // The extension's own clicks are not "trusted", so these events really come from the user.
+  function userActed(e) {
+    if (!e.isTrusted || !alive()) return;
+    userActedAt = Date.now();
+    const box = site.input(), button = site.sendButton && site.sendButton();
+    const sends = e.type === "keydown" ? e.key === "Enter" && !e.shiftKey && box && box.contains(e.target)
+      : e.type === "click" && button && button.contains(e.target);
+    if (sends) setTabState("handovers", handovers = 0);
+  }
+  for (const type of ["click", "keydown", "popstate"]) window.addEventListener(type, userActed, true);
+
+  function onFullChat(text) {
+    awaiting = null;
+    if (text.startsWith(RESULTS)) unsent = text;
+    const typed = boxText() && !boxText().startsWith("[BRIDGE");
+    const wait = !watching || !autoSend ? "Watch or Auto-send is off." : $("mode").value !== "auto" ? "Mode is manual."
+      : typed ? "Your own text is in the chat box." : handovers >= MAX_HANDOVERS ? `Already moved ${MAX_HANDOVERS} times without a message from you.` : "";
+    if (!wait) return continueInNewChat();
+    $("handover").className = "go";
+    log(`This chat is full. ${wait} Click "Continue in new chat" to go on.`, "bad");
+    setStatus("chat is full");
+  }
+
+  async function continueInNewChat() {
+    const before = busy;
+    busy = true; // the watcher must not start anything here any more
+    try {
+      const box = boxText();
+      const r = await bg("handover", { unsent: unsent || (box.startsWith(RESULTS) ? box : "") });
+      if (r.error) return log(/unknown request/.test(r.error) ? "This needs the updated extension - click the reload icon of LLM Web Bridge on chrome://extensions once." : r.error, "bad");
+      if (!site.newChat) {
+        await navigator.clipboard.writeText(r.prompt).catch(() => {});
+        return log("Message for the new chat copied - open a new chat and paste it.", "ok");
+      }
+      setTabState("handovers", ++handovers);
+      setTabState("handover", { prompt: r.prompt, at: Date.now() });
+      log("Continuing in a new chat...", "ok");
+      location.assign(site.newChat());
+      await sleep(15000); // this page normally ends here
+      setTabState("handover", null);
+      log("The new chat did not open - open it yourself and click \"Continue in new chat\" there.", "bad");
+    } finally { busy = before; }
+  }
+
+  // In the new chat: send the message that the full chat left for this tab.
+  async function takeOver() {
+    const h = tabState("handover", null);
+    if (!h || !alive()) return;
+    setTabState("handover", null); // once only
+    if (Date.now() - h.at > 120000 || CHAT_ADDRESS.test(location.pathname)) return;
+    busy = true;
+    try {
+      for (let i = 0; i < 30 && !site.input(); i++) await sleep(1000);
+      if (boxText() && !boxText().startsWith("[BRIDGE")) {
+        await navigator.clipboard.writeText(h.prompt).catch(() => {});
+        return log("The chat box is not empty - the message that continues the task is copied; paste and send it.", "bad");
+      }
+      log(`Continuing the task of the full chat in project ${project} (${handovers}/${MAX_HANDOVERS}).`, "ok");
+      await sendToChat(h.prompt, true);
+    } finally {
+      busy = false;
+      syncControls();
     }
   }
 
@@ -366,6 +456,8 @@
 
   function reviveIfSilent(r) {
     const now = Date.now();
+    // the message came back into the box: the chat had no space for it
+    if (chatIsFull() && !site.isGenerating() && boxText().startsWith("[BRIDGE")) return onFullChat(awaiting.text);
     if (awaiting.path !== location.pathname || replyText(r) !== awaiting.reply) { // answered, or another chat
       awaiting = null;
       revivals = 0;
@@ -390,10 +482,11 @@
       if (now - awaiting.since > 5000) setStatus(`no reply - asking again in ${left} s`);
       return;
     }
+    const { reply, text } = awaiting;
     awaiting = null;
     revivals++;
     log(`No reply from the LLM - asking it to continue (${revivals}/${QUIET_S.length}).`, "bad");
-    sendToChat(REVIVE_TEXT, true);
+    sendToChat(reply ? REVIVE_TEXT : text, true); // a new chat has nothing to continue: send its first message again
   }
 
   // ------------------------------------------------------------------ cut-off replies
@@ -450,7 +543,14 @@
     }
     // Opening another (old) conversation in the same tab: don't re-run its replies.
     if (location.pathname !== currentPath) {
+      const old = currentPath + "|";
       currentPath = location.pathname;
+      if (sentAt > userActedAt) { // no click since the bridge's message: the site gave this new chat its address
+        if (awaiting) awaiting.path = currentPath;
+        [...processed].filter((k) => k.includes(old)).forEach((k) => markProcessed(k.replace(old, currentPath + "|")));
+        emptyChat = false;
+        return;
+      }
       openedOld = false;
       if (prevCount > 0) seedAt = Date.now() + 2500;
       else { emptyChat = true; firstSeen = 0; }
@@ -531,6 +631,7 @@
       <div class="row">
         <button id="setup">Insert setup prompt</button>
         <button id="run">Run last reply</button>
+        <button id="handover" title="Open a new chat that continues this task (project notes, last jobs, unsent results)">Continue in new chat</button>
         <button id="undo" title="Put back the files changed by the last job of this project (not by commands it ran)">Undo last job</button>
         <label><input type="checkbox" id="sandbox"> Sandbox</label>
       </div>
@@ -683,6 +784,11 @@
     await sendToChat(r.prompt, false);
     log("Setup prompt inserted - review and press Send.", "ok");
   };
+  $("handover").onclick = () => {
+    if (busy) return log("A job is still running - continue in a new chat when it is done.", "bad");
+    handovers = 0;
+    continueInNewChat();
+  };
   $("run").onclick = () => {
     const r = lastReply();
     if (!r || !r.text) return log("Last reply has no @@BRIDGE blocks.");
@@ -768,5 +874,6 @@
     emptyChat = !site.messages().length;
     openedOld = emptyChat && CHAT_ADDRESS.test(location.pathname);
     timer = setInterval(tick, 800);
+    takeOver();
   }, 2500);
 })();

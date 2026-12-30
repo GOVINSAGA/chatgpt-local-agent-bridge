@@ -151,6 +151,12 @@ themselves are not covered: the bridge only follows up on its own.
 `@@END`. Half a block must never run (it could save half a file). If a finished reply stays incomplete for
 8 s, the panel says so and asks for the blocks again in smaller parts, at most two times in a row.
 
+**A full chat.** `sendToChat()` checks the adapter's `isFull()` when a message stays in the box. The tab then asks the
+server for the first message of a new chat (`/handover`), keeps it in `sessionStorage`, opens `newChat()` and sends it
+there. The same tab is used on purpose: two chats must not work on one task. A count of moves is reset only by
+*trusted* events (a real key press or click on Send), which the extension can't produce itself, so a runaway
+task ends after three moves. If a site gives the new chat its address without a click by the user, it is the same chat.
+
 Each executed reply is remembered by a key (`page path | message id | hash of text`), so a reply
 never runs twice. Replies already on the page when it loads, or when you open an old chat, are
 marked as seen and never executed. (From an empty page, several replies appearing at once mean an old chat.)
@@ -176,7 +182,8 @@ Everything site-specific is in one table at the top of `content.js`:
   messages(),             // assistant message elements
   isGenerating(),         // is a reply still streaming?
   messageId(el),          // stable id (optional)
-  input(), sendButton() } // where to type / what to click
+  input(), sendButton(),  // where to type / what to click
+  isFull(), newChat() }   // no space left (optional) / address of a new chat
 ```
 
 Chat websites change their HTML often. When ChatGPT changed its markup (no more `<pre>`, no more
@@ -198,8 +205,9 @@ on any machine with Python 3.9+, no `pip install`.
 | Undo | `touched_paths()`, `class UndoLog` (records each file tool), `undo_info()`, `undo_job()`, `restore()` |
 | Projects | `use_project()`, `workspace()`, `project_path()` - the project of the current thread |
 | Jobs | `class Job` - runs actions in a thread, pauses on `threading.Event` for approvals |
+| History, handover | `log_job()`, `notes_reminder()`, `handover_prompt()` - what a new chat needs to go on |
 | Reporting | `build_report()` - the text pasted back into the chat |
-| HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/undo`, `/ext-version` |
+| HTTP | `Handler` - `/health`, `/pair`, `/config`, `/prompt`, `/execute`, `/job`, `/approve`, `/undo`, `/handover`, `/ext-version` |
 | Prompt | `system_prompt()` - fills in OS, shell, workspace, sandbox state and the live folder tree |
 | Background threads | `watch_own_code()`, `watch_project()` + `sync_backup()`, `watch_push_requests()` |
 
@@ -336,7 +344,7 @@ flowchart TD
 |---|---|
 | Server, automated (`tests/`, `python -m unittest discover -s tests`) | Parser variants; sandbox and read-only mirror; blocked commands; file tools; timeouts and background children; approvals; undo of every file tool, user-edit conflicts and retries; token, pairing and Host checks over real HTTP |
 | Server, by hand during development | Every tool; parser edge cases (code containing ```` ``` ````, indentation); sandbox escape (`../`); blocked commands; approve / reject / approve-all / reject-all; read-only backup refusals; mirror add/update/delete; pairing refusals (no origin, web origin, DNS rebinding, second extension); push mailbox against a real git remote (normal, secret staged, empty message) |
-| Extension, automated (`tests/e2e/`, `node run.cjs`) | The real extension and server in Chromium with a mock ChatGPT page and a scripted LLM: undo, approvals, old and unfinished replies, cut-off replies, building a small project in parts |
+| Extension, automated (`tests/e2e/`, `node run.cjs`) | The real extension and server in Chromium with a mock ChatGPT page and a scripted LLM: undo, approvals, old and unfinished replies, cut-off replies, several chats at once, moving on from a full chat, building a small project in parts |
 | Extension, by hand during development | Headless Chromium with the real extension and a mock chat page: streaming detection, old-reply protection, approval cards, auto-send, automatic pairing (no token / wrong token), hot-swap of `content.js`, server self-restart |
 | Live sites | Real ChatGPT and DeepSeek sessions running multi-step tasks (create, run, edit with `replace_in_file`, format, delete) until `TASK COMPLETE` |
 
@@ -382,10 +390,11 @@ any model, survives Markdown rendering, and keeps every action visible in the tr
 ## 11. Limitations and roadmap
 
 - Site selectors need maintenance when chat websites change (contained to the adapters).
+- A full chat is recognised on ChatGPT in English only; elsewhere the user clicks *Continue in new chat*.
 - Undo covers the file tools, not what commands change; there is no redo.
 - Qwen / Mistral / Grok adapters are untested guesses. An old chat that holds a single reply, opened from the
   empty start page, looks like a new chat, so its reply would run.
-- Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, history of past jobs.
+- Planned: VS Code extension (tasks + editor context + diff review through the bridge), file upload into the chat, web download tool, showing the job history in the panel.
 
 ---
 

@@ -14,7 +14,7 @@ Python server runs them, and the results are pasted back into the chat automatic
  └──────────────────────────────────────────┘        └──────────────────────────┘
 ```
 
-**Version 0.10.1** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
+**Version 0.11.0** · Documentation: [Architecture](docs/ARCHITECTURE.md) · [Evolution](docs/EVOLUTION.md) · [Workflow](docs/WORKFLOW.md)
 
 ## Setup (5 minutes)
 
@@ -49,6 +49,22 @@ Always on, in both modes:
 
 Panel switches: **Watch** = detect and run new replies automatically (off = use *Run last reply*).
 **Auto-send results** = press Send for you (off = results are only typed into the box).
+
+## When a chat is full
+
+A long task can outgrow a chat (ChatGPT: "Context window full"). The next chat continues the work from two records:
+
+- **`PROJECT_NOTES.md`** in your project: goal, decisions, what is done, problems and the next step. The LLM
+  writes it and the bridge reminds it when it is missing or old. You can read and edit it too.
+- **A log of the project's jobs**, written by the server in `.bridge/history/` (git-ignored, outside the sandbox). It
+  holds each action and the first 160 characters of each command, for the last 300 jobs or more.
+
+In *automatic* mode the panel then opens a new chat in the same tab and sends the setup prompt, the notes, the
+last jobs and the results that didn't fit. After three moves without a message from you it stops and asks. In
+*manual* mode, or with *Watch* or *Auto-send* off, click **Continue in new chat** yourself. The button also works
+earlier, for example when a chat gets slow. The full chat stays in the site's chat list.
+
+The notice is recognised on ChatGPT in English. On other sites and in other languages, use the button.
 
 ## Undo
 

@@ -206,7 +206,7 @@ class Limits(UndoTest):
         self.put("d/1.txt", b"x" * 600)
         self.put("d/2.txt", b"x" * 600)
         self.job(("delete", {"path": "d", "recursive": "true"}))
-        self.assertEqual([f.name for f in (self.project / ".bridge").rglob("*") if f.is_file()], ["manifest.json"])
+        self.assertEqual([f.name for f in bridge.undo_root().rglob("*") if f.is_file()], ["manifest.json"])
 
     def test_failed_backup_never_blocks_the_job(self):
         self.put("a.txt")

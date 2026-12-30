@@ -15,6 +15,7 @@ const ROUTES = {
   execute:   (p) => ["POST", "/execute", p],
   job:       (p) => ["GET",  "/job?id=" + encodeURIComponent(p.id)],
   approve:   (p) => ["POST", "/approve", p],
+  handover:  (p) => ["POST", "/handover", p],
   undoInfo:  (p) => ["GET",  inProject("/undo", p)],
   undo:      (p) => ["POST", "/undo", p],
 };

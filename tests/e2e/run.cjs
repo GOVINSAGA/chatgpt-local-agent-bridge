@@ -155,6 +155,61 @@ const scenarios = {
     assert.match(await chat.answer("Some primitives lack indices, the renderer handles"), /no @@BRIDGE block/); // stopped mid-sentence
   },
 
+  async "a full chat goes on in a new one, three times at most"(chat) {
+    const newChat = async () => { // window.old marks the pages this test has already seen
+      const message = await chat.until("the message in the new chat", () =>
+        chat.page.evaluate(() => !window.old && window.sent[0]).catch(() => ""), 30000);
+      await chat.page.evaluate(() => { window.old = true; });
+      return message;
+    };
+    await chat.load("READY", "https://chatgpt.com/c/0123456789abcdef");
+    await chat.choose("one");
+    await chat.answer(block("write_file", { path: "PROJECT_NOTES.md" }, "Goal: count to three"));
+    await chat.page.evaluate(() => { window.old = true; fill(); });
+    await chat.reply(block("run_python", {}, "print(6 * 7)"));
+    const first = await newChat();
+    for (const part of [/tool: <tool name>/, /Goal: count to three/, /LAST RESULTS[\s\S]*42/, /next step from the notes/]) assert.match(first, part);
+    for (const n of [1, 2, 3]) {
+      assert.equal(await chat.project(), "one");
+      // the reply is complete before the site gives the chat its address
+      await chat.page.evaluate((text) => addReply(text, true), block("append_file", { path: "count.txt" }, `step ${n}`));
+      await chat.page.evaluate((n) => history.pushState({}, "", `/c/new-chat-number-${n}`), n);
+      if (n < 3) {
+        await chat.page.evaluate(() => fill());
+        assert.match(await newChat(), new RegExp(`LAST RESULTS[\\s\\S]*count.txt`));
+      } else assert.match(await chat.until("the results", async () => (await chat.sent())[1]), /-> OK/);
+    }
+    await sleep(4000);
+    assert.equal(fs.readFileSync(path.join(chat.workspaces.one, "count.txt"), "utf8"), "step 1\nstep 2\nstep 3\n"); // each ran once
+    await chat.page.evaluate(() => fill());
+    await chat.reply(block("mkdir", { path: "last" }));
+    await chat.until("the limit", async () => (await chat.text("log")).includes("Already moved 3 times"));
+    await chat.click("handover");
+    assert.match(await newChat(), /LAST RESULTS[\s\S]*path=last/);
+  },
+
+  async "manual mode: a full chat waits for the button"(chat) {
+    await chat.load("READY", "https://chatgpt.com/c/0123456789abcdef");
+    await chat.page.evaluate(() => fill());
+    await chat.reply(block("list_dir"));
+    await chat.until("the message", async () => (await chat.text("log")).includes("Mode is manual"));
+    assert.equal(await chat.text("st"), "chat is full");
+    await sleep(3000);
+    assert.match(chat.page.url(), /0123456789abcdef$/);
+    await chat.click("handover");
+    assert.match(await chat.until("the new chat", async () => (await chat.sent())[0]), /no project notes[\s\S]*READY/);
+  },
+
+  async "opening a full chat changes nothing"(chat) {
+    await chat.load(block("mkdir", { path: "old" }), "https://chatgpt.com/c/0123456789abcdef");
+    await chat.page.evaluate(() => { fill(); document.querySelector("textarea").value = "[BRIDGE RESULTS] left over"; });
+    await sleep(6000);
+    assert.match(chat.page.url(), /0123456789abcdef$/);
+    assert.deepEqual(fs.readdirSync(chat.ws), []);
+    await chat.click("handover"); // the left-over results go along
+    assert.match(await chat.until("the new chat", async () => (await chat.sent())[0]), /left over/);
+  },
+
   async "three chats work in three projects at once"(chat) {
     const names = ["one", "two", "three"];
     const chats = [chat, await chat.openTab("gemini"), await chat.openTab("deepseek")];
@@ -225,14 +280,13 @@ const scenarios = {
     assert.match(execFileSync(PYTHON, ["habits.py", "--file", "demo.json", "add", "Read"], { cwd: chat.ws, encoding: "utf8" }), /Added/);
   },
 };
-const manual = "manual mode waits for approve and reject";
 const sample = "a long file is rebuilt in parts, tested and fixed";
 
 async function run(name, options) {
   const started = Date.now();
   let chat;
   try {
-    chat = await open({ mode: name === manual ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
+    chat = await open({ mode: name.startsWith("manual mode") ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
       projects: ["one", "two", "three"],
       quietSeconds: name.startsWith("DeepSeek") && [5, 5], ...options });
     await scenarios[name](chat);
@@ -256,7 +310,8 @@ async function run(name, options) {
     results = [await run(sample, { workspace })];
   } else {
     const only = process.argv.indexOf("--only");
-    const names = Object.keys(scenarios).reverse() // the longest first
+    const long = (name) => /goes silent|three times|rebuilt|long outage|cut-off/.test(name); // these take 40 s and more
+    const names = Object.keys(scenarios).sort((a, b) => long(b) - long(a)) // first, so nothing waits for them at the end
       .filter((name) => only < 0 || name.includes(process.argv[only + 1]));
     if (!names.length) throw new Error("no scenario matches");
     results = [];

@@ -63,6 +63,8 @@ workaround for a chat session without git access).
   -> it asks to continue after `QUIET_S`. Never send or overwrite text the user is typing.
 - Several chats run at once: never read `CFG["workspace"]` directly, use `workspace()` (per-thread project). Every
   request from `content.js` carries `project`; an unknown project is an error, never a fallback.
+- A full ChatGPT chat shows `form aside[role="status"]` ("Context window full"); Send looks active but the text stays in the
+  box. Only a message that could not be sent starts a handover, never the notice alone (old chats get opened to read).
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension
@@ -75,5 +77,5 @@ workaround for a chat session without git access).
 - Option B (next): a VS Code extension that sends tasks + editor context (open file, selection,
   diagnostics) to the chat through the server, with diff review. Option C later: an OpenAI-compatible
   `/v1/chat/completions` endpoint so Cline/Continue can use the web chat (fragile: history mismatch, ToS risk).
-- Also: job history, file upload into the chat, untested adapters
+- Also: job history in the panel (the log exists: `.bridge/history/`), file upload into the chat, untested adapters
   (Qwen, Mistral, Grok).
