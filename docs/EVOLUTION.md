@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | see git log |
+| 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | see git log |
+| 0.10.0 | 2026-12-29 | Every chat has its own project; several chats work side by side | `2d53ef3` |
 | 0.9.3 | 2026-12-29 | The loop continues by itself after an outage of the chat site | `23ab82c` |
 | 0.9.2 | 2026-12-29 | Fix: Gemini results never sent; old replies run again; updates lost on refresh | `3512e73` |
 | 0.9.1 | 2026-12-29 | Fix: loop stalls when a long reply is cut off | `90a08e1` |
@@ -43,6 +44,14 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.10.1 - A refreshed chat never runs its last reply again
+Found on live ChatGPT with a long chat.
+**Problem.** The panel marks the replies it finds 2.5 s after the page opens as old. A long chat needs longer to
+appear, and ChatGPT then shows only the messages near the screen. One reply on an empty page looked like the first
+reply of a new chat, so its actions could run a second time.
+**Change.** When a page is opened at the address of an existing chat, whatever appears first is old.
+**Why it's better.** Refreshing or reopening a chat never repeats work.
 
 ## 0.10.0 - Every chat has its own project
 Found in real use: ChatGPT, Gemini and DeepSeek ran at the same time. Choosing a project in one tab moved all

@@ -87,6 +87,14 @@ const scenarios = {
     assert.match(await chat.answer(block("write_file", { path: "new.txt" }, "x")), /new\.txt/);
   },
 
+  async "a refreshed chat that loads slowly never runs its last reply"(chat) {
+    await chat.load(null, "https://chatgpt.com/c/0123456789abcdef"); // the page is there, its messages are not yet
+    await chat.reply(block("write_file", { path: "old.txt" }, "x"));
+    await sleep(8000);
+    assert.equal(chat.exists("old.txt"), false);
+    assert.match(await chat.answer(block("write_file", { path: "new.txt" }, "x")), /new\.txt/);
+  },
+
   async "the first reply of a new chat runs"(chat) {
     await chat.load();
     await chat.page.evaluate(() => history.pushState({}, "", "/c/new")); // the site gives the new chat its address
@@ -163,7 +171,7 @@ const scenarios = {
 
   async "a chat keeps its project when it is refreshed or reopened"(chat) {
     const address = "https://chatgpt.com/c/0123456789abcdef";
-    await chat.load(null, address);
+    await chat.load("READY", address);
     await chat.choose("one");
     await chat.answer(block("mkdir", { path: "a" }));
     const other = await chat.openTab("chatgpt");

@@ -419,6 +419,7 @@
 
   let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
   let emptyChat = false, firstSeen = 0; // no messages yet: a new chat, or an old one that is still loading
+  let openedOld = false;                // the page was opened at the address of an existing chat
   function tick() {
     if (!alive()) {
       clearInterval(timer);
@@ -450,6 +451,7 @@
     // Opening another (old) conversation in the same tab: don't re-run its replies.
     if (location.pathname !== currentPath) {
       currentPath = location.pathname;
+      openedOld = false;
       if (prevCount > 0) seedAt = Date.now() + 2500;
       else { emptyChat = true; firstSeen = 0; }
       return;
@@ -461,12 +463,13 @@
       return;
     }
     prevCount = site.messages().length;
-    // From an empty page: a new chat starts with one reply, an old chat appears with all of them.
+    // From an empty page: a new chat starts with one reply, an old chat appears with all of them
+    // (or only the last one: ChatGPT leaves out what is off screen, so the address decides after a refresh).
     if (emptyChat && prevCount) {
       firstSeen = firstSeen || Date.now();
       if (Date.now() - firstSeen < 2000) return;
       emptyChat = false;
-      if (prevCount > 1) { seedExisting(); return; }
+      if (prevCount > 1 || openedOld) { seedExisting(); return; }
     }
     const r = lastReply();
     if (awaiting) reviveIfSilent(r);
@@ -763,6 +766,7 @@
   setTimeout(() => {
     seedExisting();
     emptyChat = !site.messages().length;
+    openedOld = emptyChat && CHAT_ADDRESS.test(location.pathname);
     timer = setInterval(tick, 800);
   }, 2500);
 })();
