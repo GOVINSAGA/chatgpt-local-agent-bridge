@@ -142,8 +142,13 @@ async function refreshOutdatedCopy(tab) {
   return { replaced: contentChanged };
 }
 
+// Chrome runs the timers of a hidden tab only about once a minute, but not the ones here: keep time for the page.
+// (At most 20 s: Chrome stops a service worker that has nothing else to do for 30 s.)
+const wait = (ms) => new Promise((done) => setTimeout(() => done({ waited: true }), Math.min(ms, 20000)));
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  const answer = msg.type === "checkUpdate" ? checkForUpdate()
+  const answer = msg.type === "wait" ? wait(msg.ms)
+    : msg.type === "checkUpdate" ? checkForUpdate()
     : msg.type === "pageLoaded" ? refreshOutdatedCopy(sender.tab)
     : call(msg.type, msg.payload);
   answer.then(sendResponse);

@@ -123,7 +123,7 @@ const block = (tool, args = {}, body) =>
   ["@@BRIDGE", `tool: ${tool}`, ...Object.entries(args).map(([k, v]) => `${k}: ${v}`),
     ...(body === undefined ? [] : ["---", body]), "@@END"].join("\n");
 
-async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}, projects = [] } = {}) {
+async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}, projects = [], throttled = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
   const ws = workspace || path.join(tmp, "app");
   let browser, server;
@@ -179,7 +179,9 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
     for (let attempt = 1; !target; attempt++) { // Chromium sometimes hangs while many of them start
       browser = await puppeteer.launch({
         executablePath: findChromium(), headless: true, userDataDir: path.join(tmp, `profile${attempt}`),
-        ignoreDefaultArgs: ["--disable-extensions"],
+        // throttled: slow down hidden tabs like a normal Chrome; puppeteer turns that off
+        ignoreDefaultArgs: ["--disable-extensions", ...(throttled ? ["--disable-background-timer-throttling",
+          "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"] : [])],
         args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
       });
       try {
@@ -234,6 +236,12 @@ async function open({ mode = "auto", workspace, site = "chatgpt", constants = {}
           await until(`project ${name}`, async () => (await inPanel("log")).includes(`Project of this chat: ${name} `));
         },
         checkbox: (id) => page.evaluate((id) => document.querySelector("[data-llm-bridge-panel]").shadowRoot.getElementById(id).checked, id),
+        async hide() {
+          const front = await browser.newPage();
+          await front.bringToFront();
+          await until("the chat to be hidden", () => page.evaluate(() => document.hidden));
+          await sleep(62000); // after a minute Chrome runs the page's timers only once a minute
+        },
         sent: () => page.evaluate(() => window.sent || []).catch(() => []),
         reply: (text, { finished = true } = {}) => page.evaluate((text, finished) => window.addReply(text, finished), text, finished),
         finish: () => page.evaluate(() => window.finishReply()),

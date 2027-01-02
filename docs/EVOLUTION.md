@@ -10,7 +10,8 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 
 | Version | Date | Theme | Commit(s) |
 |---|---|---|---|
-| 0.12.1 | 2026-12-30 | Fix: results lost when the page or server restarted during a long step | see git log |
+| 0.12.2 | 2027-01-02 | Fix: the bridge nearly stopped while its chat tab was hidden | see git log |
+| 0.12.1 | 2026-12-30 | Fix: results lost when the page or server restarted during a long step | `a2625b9` |
 | 0.12.0 | 2026-12-30 | Long tasks run alone, stuck ones pause: limits on repeated failures | `8ff26d1` |
 | 0.11.0 | 2026-12-30 | A full chat continues in a new one: project notes, job log, handover | `4764e70` |
 | 0.10.1 | 2026-12-30 | Fix: a refreshed long chat ran its last reply again | `f6fad7c` |
@@ -47,6 +48,15 @@ Repository: https://github.com/GOVINSAGA/chatgpt-local-agent-bridge
 Versions up to 0.7.x have the same 14 tools; 0.8.0 adds 4 for background programs (18). The rest of the growth is in reliability, safety and automation.
 
 ---
+
+## 0.12.2 - Works in a hidden tab
+First step towards the VS Code extension, where the chat is always behind another window.
+**Problem.** After one minute in the background, Chrome runs the timers of a page only once a minute. The panel needs
+several timer ticks to see that a reply is finished, so each step took minutes.
+**Change.** Measured first: messages from the extension's service worker still arrive on time. While the tab is hidden,
+`sleep()` therefore asks `background.js` to wait, and the watcher runs on `sleep()` instead of `setInterval`.
+**Why it's better.** A hidden chat is as fast as a visible one. The test hides the tab for over a minute with Chrome's real
+slow-down; test tools switch that off by default, which had hidden the problem.
 
 ## 0.12.1 - Results survive refreshes, updates and restarts
 Found in real use: a six-minute video render finished, and the server restarted for an update one second later. The

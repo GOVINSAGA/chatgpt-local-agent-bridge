@@ -296,6 +296,17 @@ const scenarios = {
     assert.match(await chat.answer(block("mkdir", { path: "next" })), /-> OK/);
   },
 
+  async "a hidden tab works as fast as a visible one"(chat) {
+    await chat.load("READY", "https://chatgpt.com/c/0123456789abcdef");
+    await chat.hide();
+    for (const n of [1, 2]) assert.match(await chat.answer(block("mkdir", { path: `hidden${n}` }), 12000), /-> OK/);
+    await chat.page.evaluate(() => { window.old = true; fill(); });
+    await chat.reply(block("mkdir", { path: "hidden3" }));
+    await chat.until("the new chat", () => chat.page.evaluate(() => !window.old && window.sent[0]).catch(() => ""), 20000);
+    assert.equal(await chat.page.evaluate(() => document.hidden), true);
+    assert.match(await chat.answer(block("mkdir", { path: "hidden4" }), 12000), /-> OK/);
+  },
+
   async "three chats work in three projects at once"(chat) {
     const names = ["one", "two", "three"];
     const chats = [chat, await chat.openTab("gemini"), await chat.openTab("deepseek")];
@@ -377,7 +388,7 @@ async function run(name, options) {
   try {
     chat = await open({ mode: name.startsWith("manual mode") ? "manual" : "auto", site: (/^(Gemini|DeepSeek):/.exec(name) || ["", "ChatGPT"])[1].toLowerCase(),
       projects: ["one", "two", "three"],
-      constants: constantsFor(name), ...options });
+      constants: constantsFor(name), throttled: name.startsWith("a hidden tab"), ...options });
     await scenarios[name](chat);
     console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
     return true;
@@ -399,7 +410,7 @@ async function run(name, options) {
     results = [await run(sample, { workspace })];
   } else {
     const only = process.argv.indexOf("--only");
-    const long = (name) => /goes silent|three times|rebuilt|long outage|cut-off/.test(name); // these take 40 s and more
+    const long = (name) => /hidden tab|goes silent|three times|rebuilt|long outage|cut-off/.test(name); // these take 40 s and more
     const names = Object.keys(scenarios).sort((a, b) => long(b) - long(a)) // first, so nothing waits for them at the end
       .filter((name) => only < 0 || name.includes(process.argv[only + 1]));
     if (!names.length) throw new Error("no scenario matches");

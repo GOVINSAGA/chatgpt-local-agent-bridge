@@ -163,6 +163,10 @@ there. The same tab is used on purpose: two chats must not work on one task. A c
 *trusted* events (a real key press or click on Send), which the extension can't produce itself, so a runaway
 task ends after ten moves. If a site gives the new chat its address without a click by the user, it is the same chat.
 
+**Hidden tabs.** Chrome runs the timers of a page that is hidden for a minute only once a minute. Messages from the service
+worker are not delayed, so `sleep()` and `every()` let `background.js` keep the time while the tab is hidden. The page's
+own timer stays as a fallback.
+
 **Interrupted steps.** A step can outlive the page and the script that started it. The tab keeps the job's id in
 `sessionStorage` until its results are in, and a new copy of the panel goes on waiting (`resumeJob()`). The server
 writes finished results to `.bridge/results/` *before* it reports the job as done, because it may restart right after.

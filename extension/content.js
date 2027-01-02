@@ -138,7 +138,23 @@
     if (project !== before) refreshServer();
   }
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // In a hidden tab Chrome delays timers by up to a minute, so background.js keeps the time there.
+  const sleep = (ms) => new Promise((resolve) => {
+    setTimeout(resolve, ms); // always set: also works when background.js can't be reached
+    if (!document.hidden) return;
+    try { chrome.runtime.sendMessage({ type: "wait", ms }, (r) => { if (!chrome.runtime.lastError && r && r.waited) resolve(); }); }
+    catch (e) { /* the extension was reloaded */ }
+  });
+  // Like setInterval, but on time in a hidden tab. Returns a function that stops it.
+  function every(ms, action) {
+    let stopped = false;
+    (async () => {
+      for (await sleep(ms); !stopped; await sleep(ms)) {
+        try { action(); } catch (e) { console.error("[LLM Bridge]", e); }
+      }
+    })();
+    return () => { stopped = true; };
+  }
   const bg = (type, payload) =>
     new Promise((resolve) => {
       try {
@@ -616,12 +632,12 @@
     else setStatus("reply was cut off");
   }
 
-  let currentPath = location.pathname, prevCount = 0, seedAt = 0, timer = null, ticks = 0, lastReloadMsg = "";
+  let currentPath = location.pathname, prevCount = 0, seedAt = 0, stopTicking = null, ticks = 0, lastReloadMsg = "";
   let emptyChat = false, firstSeen = 0; // no messages yet: a new chat, or an old one that is still loading
   let openedOld = false;                // the page was opened at the address of an existing chat
   function tick() {
     if (!alive()) {
-      clearInterval(timer);
+      stopTicking();
       // A newer copy took over: it removes our panel from the page (works across the
       // extension's old and new script worlds) and/or replaces __llmBridgeActive.
       const replaced = () => window.__llmBridgeActive !== ME || !host.isConnected;
@@ -975,12 +991,12 @@
   syncControls();
   refreshServer();
   // Don't execute replies that were already on the page when it loaded.
-  setTimeout(() => {
+  sleep(2500).then(() => {
     seedExisting();
     emptyChat = !site.messages().length;
     openedOld = emptyChat && CHAT_ADDRESS.test(location.pathname);
-    timer = setInterval(tick, 800);
+    stopTicking = every(800, tick);
     takeOver();
     resumeJob();
-  }, 2500);
+  });
 })();

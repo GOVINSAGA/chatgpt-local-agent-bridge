@@ -67,6 +67,8 @@ workaround for a chat session without git access).
   box. Only a message that could not be sent starts a handover, never the notice alone (old chats get opened to read).
 - Saving `content.js` or `bridge_server.py` here updates the user's live tabs and server at once. Test in a copy, and install
   only while no job is running.
+- A page hidden for a minute gets its timers only once a minute: in `content.js` use `sleep()`/`every()`, never `setTimeout`/
+  `setInterval`, for anything the loop depends on. Puppeteer switches this slow-down off (`throttled` turns it on).
 - Long replies get cut off before `@@END` -> nothing runs, the panel asks for smaller parts (max 2).
 - `chrome.runtime.reload()` unloaded the extension for good in testing -> `content.js` is hot-swapped instead;
   background/manifest changes need one manual reload. Chrome gives new pages the `content.js` it cached at extension
@@ -76,6 +78,8 @@ workaround for a chat session without git access).
 - The LLM must never be able to edit the live bridge: sandbox, read-only mirror, `validate_workspace()`.
 
 ## Roadmap
+- In progress: VS Code extension, design and build order in `docs/design/vscode-extension.md`, built in the worktree
+  `E:\claude-llm-bridge-dev` (branch `vscode-extension`) and merged into `main` step by step.
 - Option B (next): a VS Code extension that sends tasks + editor context (open file, selection,
   diagnostics) to the chat through the server, with diff review. Option C later: an OpenAI-compatible
   `/v1/chat/completions` endpoint so Cline/Continue can use the web chat (fragile: history mismatch, ToS risk).

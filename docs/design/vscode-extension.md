@@ -84,6 +84,9 @@ a hidden tab could react very late. This is tested **before** anything else is b
 react to page changes instead of a timer, let the waiting `/work` request wake the tab, and as a last resort keep the chat
 in a small visible window. If none is reliable, we talk again before going on.
 
+**Result (0.12.2):** confirmed, the slow-down starts after one minute. Messages from `background.js` are not delayed and now
+keep the time. Works on the mock page; still to be confirmed on live ChatGPT.
+
 ## Build order
 Each step is its own commit with tests, on a branch in a separate copy of the repo, so the live bridge is not touched.
 1. Test hidden tabs and fix reply detection there. Useful for today's bridge too.
